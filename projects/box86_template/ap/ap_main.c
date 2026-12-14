@@ -42,33 +42,37 @@ static bk_err_t app_display_init(void)
     lv_vnd_config_t lv_vnd_config = {0};
     bk_lcd_backlight_config_t bl_config = BK_LCD_BACKLIGHT_DEFAULT_PWM_CONFIG(GPIO_7, PWM_ID_1);
 
+    BK_LOG_ON_ERR(bk_lcd_backlight_init(&bl_config));
+
     lv_vnd_config.width = s_rgb_ctlr_config.lcd_device->width;
     lv_vnd_config.height = s_rgb_ctlr_config.lcd_device->height;
     lv_vnd_config.render_mode = RENDER_PARTIAL_MODE;
     lv_vnd_config.rotation = ROTATE_NONE;
 
+    uint32_t fb_bytes = lv_vnd_config.width * lv_vnd_config.height * sizeof(bk_color_t);
     for (int i = 0; i < CONFIG_LVGL_FRAME_BUFFER_NUM; i++) {
-        lv_vnd_config.frame_buffer[i] = frame_buffer_display_malloc(
-            lv_vnd_config.width * lv_vnd_config.height * sizeof(bk_color_t));
+        lv_vnd_config.frame_buffer[i] = frame_buffer_display_malloc(fb_bytes);
         if (lv_vnd_config.frame_buffer[i] == NULL) {
             LOGE("lv_frame_buffer[%d] malloc failed\r\n", i);
             return BK_FAIL;
         }
+        memset(lv_vnd_config.frame_buffer[i]->frame, 0, fb_bytes);
     }
 
     bk_display_rgb_new(&lv_vnd_config.handle, &s_rgb_ctlr_config);
     lv_vendor_init(&lv_vnd_config);
     bk_display_open(lv_vnd_config.handle);
-    BK_LOG_ON_ERR(bk_lcd_backlight_init(&bl_config));
-    BK_LOG_ON_ERR(bk_lcd_backlight_on());
 
     drv_tp_open(lv_vnd_config.width, lv_vnd_config.height, TP_MIRROR_NONE);
 
     lv_vendor_disp_lock();
     app_ui_init();
+    lv_refr_now(NULL);
     lv_vendor_disp_unlock();
 
     lv_vendor_start();
+    rtos_delay_milliseconds(100);
+    BK_LOG_ON_ERR(bk_lcd_backlight_on());
     return BK_OK;
 }
 
