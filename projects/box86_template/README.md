@@ -24,8 +24,7 @@ Clean, ready-to-copy starter project for developing new firmware on the **BK7258
 
    ```sh
    cd projects/my_box86_app
-   make bk7258
-   bk_loader download -i build/bk7258/*/package/all-app.bin -r
+   make bk7258 run   # or: make bk7258 && make run
    ```
 
 4. Start coding your UI and application logic in:
@@ -90,10 +89,19 @@ Output firmware package:
 projects/box86_template/build/bk7258/box86_template/package/all-app.bin
 ```
 
-Flash via `bk_loader` (`-r` automatically reboots the board after flashing; add `-p /dev/ttyUSBx` if multiple serial ports exist):
+Flash directly via `make run` (automatically builds `bk7258` first if `all-app.bin` does not exist yet; use `PORT=/dev/ttyUSBx` to specify a serial port, or `make bk7258 run` to rebuild and flash):
 
 ```sh
 cd projects/box86_template
+make run
+# or specify serial port / rebuild + flash:
+# make run PORT=/dev/ttyUSB0
+# make bk7258 run
+```
+
+Equivalent `bk_loader` command:
+
+```sh
 bk_loader download -i build/bk7258/*/package/all-app.bin -r
 ```
 

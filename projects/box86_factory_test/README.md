@@ -104,9 +104,11 @@ Output firmware package:
 projects/box86_factory_test/build/bk7258/box86_factory_test/package/all-app.bin
 ```
 
-Flash the firmware via `bk_loader` (`-r` reboots the board automatically after flashing; add `-p /dev/ttyUSBx` if multiple serial ports are present):
+Flash directly via `make run` (automatically builds `bk7258` if `all-app.bin` does not exist; use `make bk7258 run` to rebuild and flash, or `PORT=/dev/ttyUSBx` to specify a serial port):
 
 ```sh
 cd projects/box86_factory_test
-bk_loader download -i build/bk7258/*/package/all-app.bin -r
+make run
+# or: make bk7258 run
+# or: bk_loader download -i build/bk7258/*/package/all-app.bin -r
 ```

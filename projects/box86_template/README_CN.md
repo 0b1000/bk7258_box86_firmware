@@ -24,8 +24,7 @@
 
    ```sh
    cd projects/my_box86_app
-   make bk7258
-   bk_loader download -i build/bk7258/*/package/all-app.bin -r
+   make bk7258 run   # 或分开执行: make bk7258 && make run
    ```
 
 4. 开始编写你的业务与界面代码：
@@ -90,10 +89,19 @@ make bk7258
 projects/box86_template/build/bk7258/box86_template/package/all-app.bin
 ```
 
-使用 `bk_loader` 烧录（`-r` 表示烧录后自动复位启动；若存在多个串口设备可加 `-p /dev/ttyUSBx` 指定端口）：
+直接使用 `make run` 烧录（若尚未编译固件会自动先编译 `bk7258`；多串口时可用 `PORT=/dev/ttyUSBx` 指定端口，或用 `make bk7258 run` 编译后立即烧录）：
 
 ```sh
 cd projects/box86_template
+make run
+# 指定串口或编译并烧录：
+# make run PORT=/dev/ttyUSB0
+# make bk7258 run
+```
+
+等价底层 `bk_loader` 命令：
+
+```sh
 bk_loader download -i build/bk7258/*/package/all-app.bin -r
 ```
 

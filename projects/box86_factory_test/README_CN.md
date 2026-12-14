@@ -104,9 +104,11 @@ make bk7258
 projects/box86_factory_test/build/bk7258/box86_factory_test/package/all-app.bin
 ```
 
-使用 `bk_loader` 烧录固件（`-r` 表示烧录完成后自动复位启动；若存在多个串口设备可加 `-p /dev/ttyUSBx` 指定端口）：
+直接使用 `make run` 烧录（若固件不存在会自动先编译 `bk7258`；可用 `make bk7258 run` 编译并立即烧录，或加 `PORT=/dev/ttyUSBx` 指定串口）：
 
 ```sh
 cd projects/box86_factory_test
-bk_loader download -i build/bk7258/*/package/all-app.bin -r
+make run
+# 或: make bk7258 run
+# 或: bk_loader download -i build/bk7258/*/package/all-app.bin -r
 ```
