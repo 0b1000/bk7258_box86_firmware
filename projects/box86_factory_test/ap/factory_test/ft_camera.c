@@ -37,6 +37,7 @@ typedef struct {
     uint16_t preview_h;
     uint32_t preview_frame_id;
     bool preview_valid;
+    bool mirror_h;
 
     uint32_t fps_win_start_ms;
     uint32_t fps_win_frames;
@@ -78,13 +79,14 @@ static void ft_camera_power_set(bool on)
 
 static inline uint16_t ft_yuv_to_rgb565(uint8_t y, uint8_t u, uint8_t v)
 {
-    int c = (int)y - 16;
+    /* Full-range BT.601 YUV->RGB matching DVP sensors and BK7258 SDK libscale */
+    int c = (int)y;
     int d = (int)u - 128;
     int e = (int)v - 128;
 
-    int r = (298 * c + 409 * e + 128) >> 8;
-    int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
-    int b = (298 * c + 516 * d + 128) >> 8;
+    int r = c + ((359 * e + 128) >> 8);
+    int g = c - ((88 * d + 183 * e + 128) >> 8);
+    int b = c + ((454 * d + 128) >> 8);
 
     if (r < 0) {
         r = 0;
@@ -107,7 +109,8 @@ static inline uint16_t ft_yuv_to_rgb565(uint8_t y, uint8_t u, uint8_t v)
 
 static void ft_camera_convert_yuv422_to_rgb565(const uint8_t *src, pixel_format_t fmt,
                                                uint16_t src_w, uint16_t src_h,
-                                               uint16_t *dst, uint16_t dst_w, uint16_t dst_h)
+                                               uint16_t *dst, uint16_t dst_w, uint16_t dst_h,
+                                               bool mirror_h)
 {
     uint32_t src_stride = (uint32_t)src_w * 2U;
 
@@ -124,30 +127,39 @@ static void ft_camera_convert_yuv422_to_rgb565(const uint8_t *src, pixel_format_
 
             switch (fmt) {
             case PIXEL_FMT_UYVY:
-                u = p[0];
-                y = odd ? p[3] : p[1];
-                v = p[2];
+                /* BK7258 yuv_buf packs H->L (U Y0 V Y1) -> LE memory [Y1, V, Y0, U] */
+                y = odd ? p[0] : p[2];
+                u = p[3];
+                v = p[1];
                 break;
             case PIXEL_FMT_YYUV:
-                y = odd ? p[1] : p[0];
-                u = p[2];
-                v = p[3];
+                /* BK7258 yuv_buf packs H->L (Y0 Y1 U V) -> LE memory [V, U, Y1, Y0] */
+                y = odd ? p[2] : p[3];
+                u = p[1];
+                v = p[0];
                 break;
             case PIXEL_FMT_UVYY:
-                u = p[0];
-                v = p[1];
-                y = odd ? p[3] : p[2];
+                /* BK7258 yuv_buf packs H->L (U V Y0 Y1) -> LE memory [Y1, Y0, V, U] */
+                y = odd ? p[0] : p[1];
+                u = p[3];
+                v = p[2];
+                break;
+            case PIXEL_FMT_VYUY:
+                y = odd ? p[3] : p[1];
+                u = p[2];
+                v = p[0];
                 break;
             case PIXEL_FMT_YUYV:
             default:
-                y = odd ? p[3] : p[1];
-                u = p[0];
-                v = p[2];
+                /* BK7258 yuv_buf packs H->L (Y0 U Y1 V) -> LE memory [V, Y1, U, Y0] */
+                y = odd ? p[1] : p[3];
+                u = p[2];
+                v = p[0];
                 break;
             }
 
-            /* Mirror horizontally so preview matches physical orientation */
-            dst_row[dst_w - 1U - dx] = ft_yuv_to_rgb565(y, u, v);
+            uint16_t out_x = mirror_h ? (dst_w - 1U - dx) : dx;
+            dst_row[out_x] = ft_yuv_to_rgb565(y, u, v);
         }
     }
 }
@@ -274,7 +286,8 @@ static void ft_camera_dvp_complete(image_format_t format, frame_buffer_t *frame,
     if (s_cam.preview_buf != NULL && s_cam.preview_w > 0 && s_cam.preview_h > 0) {
         ft_camera_convert_yuv422_to_rgb565(frame->frame, frame->fmt,
                                            frame->width, frame->height,
-                                           s_cam.preview_buf, s_cam.preview_w, s_cam.preview_h);
+                                           s_cam.preview_buf, s_cam.preview_w, s_cam.preview_h,
+                                           s_cam.mirror_h);
         s_cam.preview_frame_id++;
         s_cam.preview_valid = true;
     }
@@ -381,12 +394,14 @@ bk_err_t ft_camera_init(void)
     rtos_lock_mutex(&s_cam.info_mutex);
     memset(&s_cam.info, 0, sizeof(s_cam.info));
     snprintf(s_cam.info.sensor_name, sizeof(s_cam.info.sensor_name), "None");
+    s_cam.info.mirror_h = false;
     s_cam.running = false;
     s_cam.ctlr = NULL;
     s_cam.active_frames = 0;
     s_cam.preview_buf = NULL;
     s_cam.preview_valid = false;
     s_cam.preview_frame_id = 0;
+    s_cam.mirror_h = false;
     s_cam.initialized = true;
     rtos_unlock_mutex(&s_cam.info_mutex);
 
@@ -575,6 +590,55 @@ bk_err_t ft_camera_stop(void)
 
     ft_ui_notify_update(FT_ITEM_CAMERA);
     BK_LOGI(TAG, "camera stopped (frames=%u)\r\n", (unsigned int)frames);
+    return BK_OK;
+}
+
+bk_err_t ft_camera_set_mirror(bool mirror_h)
+{
+    if (!s_cam.initialized) {
+        return BK_ERR_NOT_INIT;
+    }
+
+    rtos_lock_mutex(&s_cam.preview_mutex);
+    bool changed = (s_cam.mirror_h != mirror_h);
+    s_cam.mirror_h = mirror_h;
+    if (changed && s_cam.preview_valid && s_cam.preview_buf != NULL &&
+        s_cam.preview_w > 1 && s_cam.preview_h > 0) {
+        /* Flip existing preview buffer horizontally in-place for immediate UI feedback */
+        for (uint16_t dy = 0; dy < s_cam.preview_h; dy++) {
+            uint16_t *row = s_cam.preview_buf + (uint32_t)dy * s_cam.preview_w;
+            for (uint16_t dx = 0; dx < s_cam.preview_w / 2U; dx++) {
+                uint16_t tmp = row[dx];
+                row[dx] = row[s_cam.preview_w - 1U - dx];
+                row[s_cam.preview_w - 1U - dx] = tmp;
+            }
+        }
+        s_cam.preview_frame_id++;
+    }
+    rtos_unlock_mutex(&s_cam.preview_mutex);
+
+    rtos_lock_mutex(&s_cam.info_mutex);
+    s_cam.info.mirror_h = mirror_h;
+    rtos_unlock_mutex(&s_cam.info_mutex);
+
+    ft_ui_notify_update(FT_ITEM_CAMERA);
+    BK_LOGI(TAG, "camera mirror_h=%d\r\n", mirror_h ? 1 : 0);
+    return BK_OK;
+}
+
+bk_err_t ft_camera_get_mirror(bool *mirror_h)
+{
+    if (!s_cam.initialized) {
+        return BK_ERR_NOT_INIT;
+    }
+    if (mirror_h == NULL) {
+        return BK_ERR_PARAM;
+    }
+
+    rtos_lock_mutex(&s_cam.preview_mutex);
+    *mirror_h = s_cam.mirror_h;
+    rtos_unlock_mutex(&s_cam.preview_mutex);
+
     return BK_OK;
 }
 

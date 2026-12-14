@@ -120,6 +120,8 @@ typedef struct {
     lv_obj_t *cam_placeholder_lbl;
     lv_obj_t *cam_meta_lbl;
     lv_obj_t *cam_detail_lbl;
+    lv_obj_t *cam_mirror_btn;
+    lv_obj_t *cam_mirror_lbl;
     uint16_t *cam_buf;
     lv_img_dsc_t cam_img_dsc;
     uint32_t cam_last_frame_id;
@@ -285,6 +287,8 @@ static void ft_ui_clear_sub_ptrs(void)
     s_ui.cam_placeholder_lbl = NULL;
     s_ui.cam_meta_lbl = NULL;
     s_ui.cam_detail_lbl = NULL;
+    s_ui.cam_mirror_btn = NULL;
+    s_ui.cam_mirror_lbl = NULL;
     s_ui.cam_last_frame_id = 0;
 
     s_ui.bat_adc_lbl = NULL;
@@ -1247,19 +1251,58 @@ static void ft_ui_cam_stop_cb(lv_event_t *e)
     ft_ui_refresh_subpage(FT_ITEM_CAMERA);
 }
 
+static void ft_ui_cam_update_mirror_btn(bool mirror_h)
+{
+    if (s_ui.cam_mirror_lbl != NULL) {
+        lv_label_set_text(s_ui.cam_mirror_lbl, mirror_h ? "Mirror: ON" : "Mirror: OFF");
+    }
+    if (s_ui.cam_mirror_btn != NULL) {
+        lv_obj_set_style_bg_color(s_ui.cam_mirror_btn,
+                                  lv_color_hex(mirror_h ? FT_COL_ACCENT_BLUE : 0x334155), 0);
+        lv_obj_set_style_border_color(s_ui.cam_mirror_btn,
+                                      lv_color_hex(mirror_h ? 0x60A5FA : 0x64748B), 0);
+    }
+}
+
+static void ft_ui_cam_mirror_cb(lv_event_t *e)
+{
+    (void)e;
+    bool cur_mirror = false;
+    if (ft_camera_get_mirror(&cur_mirror) != BK_OK) {
+        return;
+    }
+    bool next_mirror = !cur_mirror;
+    if (ft_camera_set_mirror(next_mirror) == BK_OK) {
+        ft_ui_cam_update_mirror_btn(next_mirror);
+        ft_ui_refresh_subpage(FT_ITEM_CAMERA);
+    }
+}
+
 static void ft_ui_build_camera_page(void)
 {
-    lv_obj_t *btn_start = ft_ui_make_btn(s_ui.sub_content, 98, 40, "Start",
+    lv_obj_t *btn_start = ft_ui_make_btn(s_ui.sub_content, 72, 40, "Start",
                                          &lv_font_montserrat_16, 0x15803D, FT_COL_PASS_BD,
                                          ft_ui_cam_start_cb, NULL);
     lv_obj_set_pos(btn_start, 10, 6);
 
-    lv_obj_t *btn_stop = ft_ui_make_btn(s_ui.sub_content, 98, 40, "Stop",
+    lv_obj_t *btn_stop = ft_ui_make_btn(s_ui.sub_content, 72, 40, "Stop",
                                         &lv_font_montserrat_16, 0x991B1B, FT_COL_FAIL_BD,
                                         ft_ui_cam_stop_cb, NULL);
-    lv_obj_set_pos(btn_stop, 114, 6);
+    lv_obj_set_pos(btn_stop, 88, 6);
 
-    s_ui.cam_meta_lbl = ft_ui_make_label(s_ui.sub_content, 220, 6, 252,
+    bool mirror_h = false;
+    (void)ft_camera_get_mirror(&mirror_h);
+    lv_obj_t *btn_mirror = ft_ui_make_btn(s_ui.sub_content, 104, 40,
+                                          mirror_h ? "Mirror: ON" : "Mirror: OFF",
+                                          &lv_font_montserrat_14,
+                                          mirror_h ? FT_COL_ACCENT_BLUE : 0x334155,
+                                          mirror_h ? 0x60A5FA : 0x64748B,
+                                          ft_ui_cam_mirror_cb, NULL);
+    lv_obj_set_pos(btn_mirror, 166, 6);
+    s_ui.cam_mirror_btn = btn_mirror;
+    s_ui.cam_mirror_lbl = lv_obj_get_child(btn_mirror, 0);
+
+    s_ui.cam_meta_lbl = ft_ui_make_label(s_ui.sub_content, 276, 6, 196,
                                          "Sensor: None | 0x0\nFrames: 0  FPS: 0.0",
                                          &lv_font_montserrat_14, FT_COL_ACCENT_CYAN);
 
@@ -1323,6 +1366,7 @@ static void ft_ui_refresh_camera_page(void)
 {
     ft_camera_info_t info;
     if (ft_camera_get_info(&info) == BK_OK) {
+        ft_ui_cam_update_mirror_btn(info.mirror_h);
         if (s_ui.cam_meta_lbl != NULL) {
             lv_label_set_text_fmt(s_ui.cam_meta_lbl,
                                   "%s | %ux%u\nFrames:%u  FPS:%u.%u",

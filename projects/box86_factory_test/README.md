@@ -42,7 +42,7 @@ It provides an interactive **480x480 LVGL v8 UI**, an **automated self-check sch
   2. **Touch**: 4-quadrant target pad (`460x260` aligned around `(240, 240)`), real-time trajectory canvas drawing, `(x, y)` coordinates, `Pressed` state, `4/4 Zones` progress, and `Clear` button.
   3. **TF Card**: `Run TF Test` button, `SD_CD` (`GPIO_6`) status, total/free MB, write/read KB/s, and verification details.
   4. **Audio**: `Play 1kHz`, `Record 2s`, `Playback`, `Auto Loop`, `Stop` buttons, speaker volume slider (`0%..100%`, live DAC gain adjustment), state, `peak_amp`, `rms_amp`, and `recorded_bytes`.
-  5. **Camera**: `Start` / `Stop` buttons, `320x240` RGB565 preview (`psram_malloc` buffer + `lv_img_dsc_t`), sensor name, resolution, frame count, FPS, shared-I2C1 warning, and automatic `ft_camera_stop()` on `Back`.
+  5. **Camera**: `Start` / `Stop` / `Mirror` buttons (`Mirror: OFF` by default, tap to toggle horizontal mirror), `320x240` RGB565 preview (`psram_malloc` buffer + `lv_img_dsc_t`), sensor name, resolution, frame count, FPS, shared-I2C1 warning, and automatic `ft_camera_stop()` on `Back`.
   6. **Battery**: `Sample` button + 1 s in-page auto-refresh; displays `ADC_14` raw, pin mV, `2x` VBAT mV, `BAT_STBY` (`GPIO_54`), `BAT_CHRG` (`GPIO_55`), and charge status.
   7. **Wi-Fi**: `Scan Wi-Fi` button; displays STA MAC, total AP count, and Top 5 APs (SSID, RSSI, channel).
   8. **BLE**: `Scan BLE` / `Stop` buttons; displays BLE MAC, discovered device count, and strongest device address/name/RSSI.
@@ -77,7 +77,7 @@ ft run <item|all>                 # Run item (lcd/touch/sd/audio/cam/bat/wifi/bl
 ft bl <0-100|on|off>              # Set LCD backlight brightness
 ft sd                             # Run TF/SD card read/write/verify test
 ft audio [tone|rec|play|stop|loop|vol <0-100>] # Run audio test or set speaker volume (0..100%)
-ft cam <start|stop>               # Start or stop DVP camera capture
+ft cam <start|stop|mirror [on|off]> # Start/stop DVP camera or toggle horizontal mirror
 ft bat                            # Sample VBAT ADC_14 & TP4057 charger GPIOs
 ft wifi                           # Trigger Wi-Fi AP scan
 ft ble [stop|ms]                  # Start BLE scan (default 3000ms) or stop scan
@@ -89,7 +89,7 @@ ft reset                          # Reset all test items to WAIT
 
 ---
 
-## 5. Build
+## 5. Build & Flash
 
 From `projects/box86_factory_test`:
 
@@ -102,4 +102,11 @@ Output firmware package:
 
 ```text
 projects/box86_factory_test/build/bk7258/box86_factory_test/package/all-app.bin
+```
+
+Flash the firmware via `bk_loader` (`-r` reboots the board automatically after flashing; add `-p /dev/ttyUSBx` if multiple serial ports are present):
+
+```sh
+cd projects/box86_factory_test
+bk_loader download -i build/bk7258/*/package/all-app.bin -r
 ```

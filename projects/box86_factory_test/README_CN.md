@@ -42,7 +42,7 @@
   2. **Touch**：4 象限靶点框 + 实时轨迹画布，显示 `(x, y)` 坐标、`Pressed` 状态、`4/4 Zones` 进度及 `Clear` 清空按钮。
   3. **TF Card**：`Run TF Test` 按钮，显示 `SD_CD` (`GPIO_6`) 插拔状态、总容量/可用 MB、读写 KB/s 与校验详情。
   4. **Audio**：`Play 1kHz`、`Record 2s`、`Playback`、`Auto Loop`、`Stop` 按钮与 `0%..100%` 喇叭音量滑条（支持播放中实时调节 DAC 增益），显示音频状态、`peak_amp`、`rms_amp` 与 `recorded_bytes`。
-  5. **Camera**：`Start` / `Stop` 按钮，在 `psram_malloc` 分配的 `320x240` RGB565 `lv_img_dsc_t` 上刷新预览画面，显示传感器名称、分辨率、帧数与 FPS；页面内提示共用 I2C1 注意事项；点 `Back` 离开自动调用 `ft_camera_stop()` 释放摄像头与 `GPIO_28`。
+  5. **Camera**：`Start` / `Stop` / `Mirror` 按钮（默认 `Mirror: OFF` 不翻转，点击可切换左右镜像），在 `psram_malloc` 分配的 `320x240` RGB565 `lv_img_dsc_t` 上刷新预览画面，显示传感器名称、分辨率、帧数与 FPS；页面内提示共用 I2C1 注意事项；点 `Back` 离开自动调用 `ft_camera_stop()` 释放摄像头与 `GPIO_28`。
   6. **Battery**：`Sample` 按钮 + 页内 1 秒自动刷新，显示 `ADC_14` 原始值、引脚 mV、`2x` VBAT mV、`BAT_STBY` (`GPIO_54`)、`BAT_CHRG` (`GPIO_55`) 与充电状态。
   7. **Wi-Fi**：`Scan Wi-Fi` 按钮，显示 STA MAC、总 AP 数与 Top 5 AP（SSID / RSSI / CH）。
   8. **BLE**：`Scan BLE` / `Stop` 按钮，显示 BLE MAC、发现设备数及信号最强设备的地址/名称/RSSI。
@@ -77,7 +77,7 @@ ft run <item|all>                  # 运行指定项 (lcd/touch/sd/audio/cam/bat
 ft bl <0-100|on|off>               # 设置 LCD 背光亮度
 ft sd                              # 执行 TF 卡读写校验测试
 ft audio [tone|rec|play|stop|loop|vol <0-100>] # 执行音频测试或调节喇叭音量 (0..100%)
-ft cam <start|stop>                # 启动或停止 DVP 摄像头
+ft cam <start|stop|mirror [on|off]> # 启动/停止 DVP 摄像头或切换左右镜像
 ft bat                             # 采样 VBAT ADC_14 与充电状态 GPIO
 ft wifi                            # 触发 Wi-Fi 扫描
 ft ble [stop|ms]                   # 启动 BLE 扫描 (默认 3000ms) 或停止扫描
@@ -89,7 +89,7 @@ ft reset                           # 重置全部产测项为 WAIT
 
 ---
 
-## 5. 编译说明
+## 5. 编译与烧录说明
 
 在 `projects/box86_factory_test` 目录下执行全量编译：
 
@@ -102,4 +102,11 @@ make bk7258
 
 ```text
 projects/box86_factory_test/build/bk7258/box86_factory_test/package/all-app.bin
+```
+
+使用 `bk_loader` 烧录固件（`-r` 表示烧录完成后自动复位启动；若存在多个串口设备可加 `-p /dev/ttyUSBx` 指定端口）：
+
+```sh
+cd projects/box86_factory_test
+bk_loader download -i build/bk7258/*/package/all-app.bin -r
 ```

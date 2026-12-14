@@ -205,6 +205,7 @@ bk_err_t ft_audio_get_info(ft_audio_info_t *info);
 
 typedef struct {
     bool running;
+    bool mirror_h;
     char sensor_name[FT_SENSOR_NAME_MAX_LEN];
     uint16_t width;
     uint16_t height;
@@ -217,6 +218,8 @@ typedef struct {
 bk_err_t ft_camera_init(void);
 bk_err_t ft_camera_start(void);
 bk_err_t ft_camera_stop(void);
+bk_err_t ft_camera_set_mirror(bool mirror_h);
+bk_err_t ft_camera_get_mirror(bool *mirror_h);
 bk_err_t ft_camera_get_info(ft_camera_info_t *info);
 bk_err_t ft_camera_copy_preview_rgb565(uint16_t *dst_buf, uint16_t dst_w, uint16_t dst_h, uint32_t *out_frame_id);
 

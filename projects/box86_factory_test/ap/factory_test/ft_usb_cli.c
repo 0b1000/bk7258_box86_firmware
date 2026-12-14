@@ -379,7 +379,7 @@ static void ft_cli_print_help(void)
     BK_RAW_LOGI(TAG, "  ft bl <0-100|on|off>       - Control LCD backlight\r\n");
     BK_RAW_LOGI(TAG, "  ft sd                      - Run SD card RW test\r\n");
     BK_RAW_LOGI(TAG, "  ft audio [tone|rec|play|stop|loop|vol <0-100>] - Run audio test or set volume\r\n");
-    BK_RAW_LOGI(TAG, "  ft cam <start|stop>        - Start/stop camera preview\r\n");
+    BK_RAW_LOGI(TAG, "  ft cam <start|stop|mirror [on|off]> - Control camera preview\r\n");
     BK_RAW_LOGI(TAG, "  ft bat                     - Sample battery ADC & charger status\r\n");
     BK_RAW_LOGI(TAG, "  ft wifi                    - Run Wi-Fi scan\r\n");
     BK_RAW_LOGI(TAG, "  ft ble [stop|ms]           - Start/stop BLE scan\r\n");
@@ -521,6 +521,22 @@ static void ft_cli_cmd(char *pcWriteBuffer, int xWriteBufferLen, int argc, char 
             ret = ft_camera_start();
         } else if (strcasecmp(argv[2], "stop") == 0) {
             ret = ft_camera_stop();
+        } else if (strcasecmp(argv[2], "mirror") == 0) {
+            bool cur_mirror = false;
+            if (argc >= 4) {
+                if (strcasecmp(argv[3], "on") == 0 || strcmp(argv[3], "1") == 0) {
+                    ret = ft_camera_set_mirror(true);
+                } else if (strcasecmp(argv[3], "off") == 0 || strcmp(argv[3], "0") == 0) {
+                    ret = ft_camera_set_mirror(false);
+                } else {
+                    ret = BK_ERR_PARAM;
+                }
+            } else {
+                ret = ft_camera_get_mirror(&cur_mirror);
+                if (ret == BK_OK) {
+                    ret = ft_camera_set_mirror(!cur_mirror);
+                }
+            }
         } else {
             ret = BK_ERR_PARAM;
         }
