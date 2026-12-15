@@ -20,11 +20,11 @@ Clean, ready-to-copy starter project for developing new firmware on the **BK7258
    project(my_box86_app)
    ```
 
-3. Build and flash:
+3. Build, flash, and open the serial monitor:
 
    ```sh
    cd projects/my_box86_app
-   make bk7258 run   # or: make bk7258 && make run
+   make bk7258 run tty   # or: make bk7258 && make run && make tty
    ```
 
 4. Start coding your UI and application logic in:
@@ -74,7 +74,7 @@ box86_template/
 
 ---
 
-## 4. Build & Flash
+## 4. Build, Flash & Serial Monitor
 
 Build inside the project directory:
 
@@ -104,6 +104,25 @@ Equivalent `bk_loader` command:
 ```sh
 bk_loader download -i build/bk7258/*/package/all-app.bin -r
 ```
+
+Open the interactive serial monitor via `make tty` ([tools/bk_monitor.py](../../tools/bk_monitor.py), 115200 baud by default, auto-detects the available serial port, with basic reset and CLI interaction):
+
+```sh
+cd projects/box86_template
+make tty
+# Specify port/baud/flags, or combine with build & flash:
+# make tty PORT=/dev/ttyUSB0 BAUD=115200
+# make tty MONITOR_FLAGS="--reset"     # reset target on connect
+# make tty MONITOR_FLAGS="-t"          # enable timestamps on startup
+# make run tty                         # flash then open monitor
+# make bk7258 run tty                  # build, flash, then open monitor
+```
+
+Monitor shortcuts:
+
+- `Ctrl+]` — Exit monitor
+- `Ctrl+R` — Reset target (RTS pulse + serial reboot command)
+- `Ctrl+T` — Toggle timestamps (off by default)
 
 Serial CLI example (`UART1`, 115200 baud):
 

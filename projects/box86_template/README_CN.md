@@ -20,11 +20,11 @@
    project(my_box86_app)
    ```
 
-3. 编译并烧录验证：
+3. 编译、烧录并打开串口监视器验证：
 
    ```sh
    cd projects/my_box86_app
-   make bk7258 run   # 或分开执行: make bk7258 && make run
+   make bk7258 run tty   # 或分开执行: make bk7258 && make run && make tty
    ```
 
 4. 开始编写你的业务与界面代码：
@@ -74,7 +74,7 @@ box86_template/
 
 ---
 
-## 4. 编译与烧录
+## 4. 编译、烧录与串口监视
 
 在工程目录下执行全量编译：
 
@@ -104,6 +104,25 @@ make run
 ```sh
 bk_loader download -i build/bk7258/*/package/all-app.bin -r
 ```
+
+使用 `make tty` 启动交互式串口监视器（[tools/bk_monitor.py](../../tools/bk_monitor.py)，默认 `115200` 波特率，自动识别唯一可用串口，支持基本复位与串口 CLI 交互）：
+
+```sh
+cd projects/box86_template
+make tty
+# 指定串口/波特率/附加参数，或组合编译烧录后自动打开监视器：
+# make tty PORT=/dev/ttyUSB0 BAUD=115200
+# make tty MONITOR_FLAGS="--reset"     # 连接时触发一次复位
+# make tty MONITOR_FLAGS="-t"          # 启动时默认开启时间戳
+# make run tty                         # 烧录后直接进入串口监视器
+# make bk7258 run tty                  # 编译 -> 烧录 -> 进入串口监视器
+```
+
+监视器快捷键：
+
+- `Ctrl+]`：退出监视器
+- `Ctrl+R`：复位开发板（先尝试 RTS 脉冲，再发送串口复位命令）
+- `Ctrl+T`：开关时间戳（默认关闭）
 
 串口 CLI 示例（`UART1`，115200 波特率）：
 
