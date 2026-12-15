@@ -1,0 +1,17 @@
+# Bilibili home UI slice
+
+`bili_ui.c` is a BOX86 480×480 LVGL v9 interface. At startup the Wi-Fi setup page is visible while the worker checks for saved credentials or scans for nearby networks. Open Wi-Fi setup from the home toolbar via Settings → Wi-Fi. Back returns to Settings when Wi-Fi setup was opened there. Settings also offers a live 10–100% backlight slider for the current session.
+
+Wi-Fi uses a plain LVGL keyboard, while search uses the Pinyin IME keyboard. The join callback queues credentials to the serialized worker, and status updates appear on the home and Wi-Fi pages. The home view provides Recommend, Popular and Local tabs, refresh, search, and clickable video cards. It uses a light surface and pink tab indicators. Each online card puts the duration on its cover and keeps the title, uploader and view count below it. Tab button clicks and swipe navigation both notify the application. The UI coalesces duplicate notifications because LVGL v9's button path does not emit `LV_EVENT_VALUE_CHANGED` itself.
+
+Call `bili_ui_init()` on the LVGL thread while holding `lv_vendor_disp_lock()`. Callbacks run from LVGL events under the same lock; they should enqueue application work and return quickly. The search callback receives a temporary keyword buffer; copy it before returning if it must be used asynchronously. Call `bili_ui_set_videos()`, `bili_ui_set_video_cover()`, `bili_ui_set_status()`, and `bili_ui_select_tab()` from that thread under the lock as well. The UI copies up to 20 video records per tab. The `video_selected` callback receives a pointer to the UI's stored copy; copy it before retaining it beyond the callback.
+
+The worker reads and decodes cached JPEGs into RGB565 buffers before acquiring the display lock. `bili_ui_set_video_cover()` takes ownership of each buffer and displays it directly. `bili_ui_set_videos()` replaces the cards and releases the previous buffers. Returning to a populated online tab preserves its list and scroll position.
+
+The Local tab requests a TF card root scan on entry and on pull-to-refresh. The worker supplies up to 20 MP4 filenames. The UI copies each name and sends it to the worker when the user selects a row.
+
+Search uses the SDK's LVGL v9 K26 Pinyin IME with the generated `pinyin_dict.c` dictionary from the upstream `zephyr-components/bilibili-tv` source (Apache-2.0). The dictionary source adds about 40 KiB to this module. The project-local LVGL configuration also enables the SDK's 14 px Source Han Sans SC CJK subset and LVGL's visible missing-glyph placeholder. The font covers about 1,338 common CJK characters plus its generated Latin, punctuation, and kana ranges; Chinese search input, IME candidates, and video-card text use it. Titles and uploader names preserve valid UTF-8 characters present in the subset and replace malformed UTF-8 or unsupported characters with `?`. Search input and IME candidates preserve their UTF-8 text and display LVGL's placeholder for unsupported glyphs.
+
+The bundled font's glyph bitmap payload is about 123 KiB, plus its static glyph descriptors and character maps. It is a compact common-character subset, not a full Chinese font; uncommon names and title characters can still appear as `?` or a placeholder.
+
+Both `bili_ui.c` and `pinyin_dict.c` are included in the AP component source list. The project uses the SDK `widgets_v9` display/lock startup pattern and a project-local LVGL v9 config wrapper.
