@@ -100,16 +100,16 @@ ffmpeg -i input.mp4 \
 电脑运行 FFmpeg，BOX86 播放转码后的画面和声音。两台设备需要在同一局域网。
 
 1. 安装 FFmpeg，把 `ffmpeg` 加入 `PATH`。在构建电脑上直接用前面已激活的 `.venv`。如果用另一台电脑，在那台电脑的仓库根目录运行 `uv venv .venv`，激活后运行 `uv pip install Pillow`。Windows PowerShell 用 `.\.venv\Scripts\Activate.ps1` 激活。
-2. 在工程目录运行下面的命令。把 `--bind` 后的地址换成电脑的局域网 IPv4 地址，把 `--panel` 后的地址换成 BOX86 的。路由器的设备列表里可以查到 BOX86 的地址。
+2. 在工程目录启动服务。服务默认监听电脑的所有 IPv4 网卡。
 
    ```sh
-   python tools/mjpeg_server.py --bind 192.168.1.20 --panel 192.168.1.30
+   python tools/mjpeg_server.py
    ```
 
 3. 终端会显示密码文件的位置。读出密码，在 BOX86 的「设置」里打开「转码服务」。点「附近服务」旁的刷新图标，选择电脑并输入密码。也可以在「添加服务」里手动填写 `http://192.168.1.20:8765/bilibili`，其中的 IP 地址要换成电脑的地址。
 4. 回到推荐、热门或搜索结果，点一个视频。插有 TF 卡时，BOX86 会把转码音画分段存到卡上。重播或拖动进度时优先读已有片段。
 
-扫不到服务时，先核对两个 IP 地址。电脑防火墙需要放行 TCP 8765 供播放，UDP 8766 供扫描。服务首次运行会生成密码，也可以用 `--token` 自行指定。[转码服务脚本](tools/mjpeg_server.py)
+扫不到服务时，检查两台设备是否在同一局域网，以及电脑防火墙是否放行 TCP 8765 和 UDP 8766。扫描只返回服务端口，连接和播放请求需要密码。服务首次运行会生成密码，也可以用 `--token` 指定。需要限制 HTTP 监听地址时用 `--bind`。[转码服务脚本](tools/mjpeg_server.py)
 
 ## 从电脑读写 TF 卡
 

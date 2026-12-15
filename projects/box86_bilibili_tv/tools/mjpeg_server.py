@@ -11,7 +11,6 @@ import json
 import os
 import re
 import secrets
-from ipaddress import IPv4Address
 from itertools import chain
 from pathlib import Path
 import shutil
@@ -174,7 +173,7 @@ class StreamHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == CARD_PATH and self.client_address[0] == self.server.panel:
+        if path == CARD_PATH:
             if self.authorized():
                 self.send_response(204)
                 self.end_headers()
@@ -186,11 +185,8 @@ class StreamHandler(BaseHTTPRequestHandler):
             self.stream(self.server.source)
 
     def do_POST(self):
-        if urlsplit(self.path).path != CARD_PATH or self.server.panel is None:
+        if urlsplit(self.path).path != CARD_PATH:
             self.send_error(404)
-            return
-        if self.client_address[0] != self.server.panel:
-            self.send_error(403)
             return
         if not self.authorized():
             return
@@ -308,15 +304,14 @@ class StreamHandler(BaseHTTPRequestHandler):
 class DiscoveryHandler(BaseRequestHandler):
     def handle(self):
         packet, sock = self.request
-        if packet == DISCOVERY_REQUEST and self.client_address[0] == self.server.panel:
+        if packet == DISCOVERY_REQUEST:
             sock.sendto(f"BOX86/1 {self.server.stream_port}".encode("ascii"), self.client_address)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", nargs="?", help="optional input for the manual /mjpeg endpoint")
-    parser.add_argument("--panel", type=IPv4Address, help="accept card playback from this panel IPv4")
-    parser.add_argument("--bind", required=True, help="computer's local IPv4 address")
+    parser.add_argument("--bind", default="0.0.0.0", help="HTTP listen address (default: all IPv4 interfaces)")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--token", default=os.environ.get("BOX86_TRANSCODER_TOKEN"),
@@ -328,8 +323,6 @@ def main():
     if not ffmpeg:
         parser.error("FFmpeg executable not found")
     source = args.video
-    if source is None and args.panel is None:
-        parser.error("provide a video or --panel")
     if source is not None and not source.startswith(("http://", "https://")):
         path = Path(source)
         if not path.is_file():
@@ -350,17 +343,18 @@ def main():
         server.authorization = ("Bearer " + token).encode("ascii")
         server.source = source
         server.duration = probe_duration(ffmpeg, source) if source is not None else 0
-        server.panel = str(args.panel) if args.panel is not None else None
-        if server.panel is not None:
-            discovery = stack.enter_context(UDPServer(("", DISCOVERY_PORT), DiscoveryHandler))
-            discovery.panel = server.panel
-            discovery.stream_port = server.server_port
-            Thread(target=discovery.serve_forever, daemon=True).start()
-            stack.callback(discovery.shutdown)
-            print(f"BOX86 server: http://{args.bind}:{server.server_port}{CARD_PATH}", flush=True)
-            print(f"BOX86 discovery: UDP {DISCOVERY_PORT}", flush=True)
+        discovery = stack.enter_context(UDPServer(("", DISCOVERY_PORT), DiscoveryHandler))
+        discovery.stream_port = server.server_port
+        Thread(target=discovery.serve_forever, daemon=True).start()
+        stack.callback(discovery.shutdown)
+        host = server.server_address[0]
+        if host == "0.0.0.0":
+            host = "LAN_IP"
+            print("Replace LAN_IP with this computer's local IPv4 address for manual connections.", flush=True)
+        print(f"BOX86 server: http://{host}:{server.server_port}{CARD_PATH}", flush=True)
+        print(f"BOX86 discovery: UDP {DISCOVERY_PORT}", flush=True)
         if source is not None:
-            print(f"ap_cmd app stream http://{args.bind}:{server.server_port}{STREAM_PATH}", flush=True)
+            print(f"ap_cmd app stream http://{host}:{server.server_port}{STREAM_PATH}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

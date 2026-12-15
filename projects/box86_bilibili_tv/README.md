@@ -100,16 +100,16 @@ Local H.264 files need progressive video and can use up to three reference frame
 Your computer runs FFmpeg and the BOX86 plays the resulting video and audio. Both devices need to be on the same local network.
 
 1. Install FFmpeg and put `ffmpeg` on your `PATH`. On the build computer, use the `.venv` you already activated. On a separate computer, run `uv venv .venv` from the repository root there, activate it, then run `uv pip install Pillow`. On Windows PowerShell, activate it with `.\.venv\Scripts\Activate.ps1`.
-2. Run this command from the project directory. Use your computer's local IPv4 address for `--bind` and the BOX86 address for `--panel`. Look up the BOX86 address in your router's device list.
+2. Start the service from the project directory. It listens on all IPv4 interfaces by default.
 
    ```sh
-   python tools/mjpeg_server.py --bind 192.168.1.20 --panel 192.168.1.30
+   python tools/mjpeg_server.py
    ```
 
 3. The server prints the path to its password file. Open the file, then select "转码服务" in Settings on the BOX86. Tap the refresh icon beside nearby services, select your computer, and enter the password. You can also add the service at `http://192.168.1.20:8765/bilibili`. Replace the IP address in the URL with your computer's address.
 4. Open a video from recommendations, popular videos, or search results. If a TF card is present, the BOX86 saves the transcoded video and audio in segments and reads those segments when you replay or seek.
 
-If the service does not appear, check both IP addresses. The computer's firewall needs to allow TCP 8765 for playback and UDP 8766 for discovery. The service generates a password on first launch. Use `--token` to set your own. [Transcoder script](tools/mjpeg_server.py)
+If the service does not appear, check that both devices are on the same local network and that the computer's firewall allows TCP 8765 and UDP 8766. Discovery returns the service port. Connecting and playing require the password. The service generates a password on first launch, or you can set one with `--token`. Use `--bind` to select the HTTP listen address. [Transcoder script](tools/mjpeg_server.py)
 
 ## Manage the TF card over USB
 
