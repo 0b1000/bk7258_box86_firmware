@@ -11,4 +11,3 @@ set_source_files_properties(usb_camera_privacy.S PROPERTIES
 )
 
 armino_build_set_property(LINK_OPTIONS "-Wl,--wrap=usbd_ep_open,--wrap=usbd_ep_close,--wrap=rb_write,--wrap=rb_read" APPEND)
-armino_build_set_property(LINK_OPTIONS "-Wl,--wrap=usbd_event_ep_out_complete_handler" APPEND)

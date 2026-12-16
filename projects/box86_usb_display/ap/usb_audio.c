@@ -30,14 +30,9 @@
 #define AUDIO_RX_TIMEOUT_MS 100
 #define MUSB_INTRRX_OFFSET 0x04
 #define MUSB_INTRRXE_OFFSET 0x08
-#define MUSB_FRAME_OFFSET 0x0c
 #define MUSB_INDEX_OFFSET 0x0e
 #define MUSB_RXMAXP_OFFSET 0x14
 #define MUSB_RXCSR_OFFSET 0x16
-#define MUSB_RXCOUNT_OFFSET 0x18
-#define MUSB_RXFIFOSZ_OFFSET 0x63
-#define MUSB_RXFIFOADD_OFFSET 0x66
-#define MUSB_LPM_OFFSET 0x362
 #define MUSB_RXCSR_PACKET_READY (1U << 0)
 #define MUSB_RXCSR_FLUSH (1U << 4)
 #define MUSB_RXCSR_CLEAR_TOGGLE (1U << 7)
@@ -54,26 +49,8 @@ static uint32_t s_tail;
 static uint32_t s_generation;
 static uint32_t s_written;
 static uint32_t s_write_failures;
-static uint32_t s_raw_packets;
-static uint32_t s_raw_bytes;
-static uint32_t s_raw_empty;
-static uint32_t s_raw_invalid;
-static uint32_t s_raw_last_length;
-static uint32_t s_rx_arm_errors;
-static uint32_t s_rx_recoveries;
-static bool s_rx_rearm_requested;
-static struct {
-    uint16_t frame;
-    uint16_t max_packet;
-    uint16_t fifo_address;
-    uint16_t count;
-    uint16_t irq_enable;
-    uint16_t csr;
-    uint8_t fifo_size;
-    uint8_t address;
-    uint8_t power;
-    uint8_t lpm;
-} s_rx_hw;
+/* Updated by the USB ISR, sampled on the same core with interrupts masked. */
+static volatile uint32_t s_rx_completions;
 static uint16_t s_input_peak;
 static uint16_t s_output_peak;
 static int16_t s_volume = AUDIO_VOLUME_INITIAL;
@@ -96,24 +73,6 @@ static bool s_status_ready;
 static bool s_status_busy;
 static uint8_t s_status_pending;
 static uint8_t s_status_packet[USB_AUDIO_STATUS_SIZE] __attribute__((aligned(4)));
-
-void __real_usbd_event_ep_out_complete_handler(uint8_t ep, uint32_t nbytes);
-void __wrap_usbd_event_ep_out_complete_handler(uint8_t ep, uint32_t nbytes)
-{
-    /* A speaker OUT read is exactly one maximum-size packet. Count it after
-     * the controller drains its FIFO and before CherryUSB calls audio_out(). */
-    if (ep == USB_AUDIO_OUT_EP) {
-        uint32_t flags;
-        spin_lock_irqsave(&s_lock, flags);
-        ++s_raw_packets;
-        s_raw_bytes += nbytes;
-        s_raw_empty += nbytes == 0;
-        s_raw_invalid += nbytes > sizeof(s_usb_packet) || nbytes % 4 != 0;
-        s_raw_last_length = nbytes;
-        spin_unlock_irqrestore(&s_lock, flags);
-    }
-    __real_usbd_event_ep_out_complete_handler(ep, nbytes);
-}
 
 /* Map the endpoint's -64..0 dB range to the Windows volume taper. */
 static const int16_t s_volume_steps[] = {
@@ -176,36 +135,26 @@ static void audio_flush_out(bool reconfigure)
 
 static void audio_arm_out(void)
 {
-    if (usbd_ep_start_read(USB_AUDIO_OUT_EP, s_usb_packet, sizeof(s_usb_packet)) != 0) {
-        uint32_t flags;
-        spin_lock_irqsave(&s_lock, flags);
-        ++s_rx_arm_errors;
-        spin_unlock_irqrestore(&s_lock, flags);
-    }
+    usbd_ep_start_read(USB_AUDIO_OUT_EP, s_usb_packet, sizeof(s_usb_packet));
 }
 
 static void audio_check_out(uint32_t now)
 {
-    static uint32_t last_packets;
+    static uint32_t last_completions;
     static uint32_t last_check;
     static uint32_t last_progress;
     static bool was_ready;
     static bool rearmed;
-    uint32_t flags;
-    spin_lock_irqsave(&s_lock, flags);
-    bool rearm_requested = s_rx_rearm_requested;
-    s_rx_rearm_requested = false;
-    spin_unlock_irqrestore(&s_lock, flags);
-
-    if (!s_streaming || (!rearm_requested && s_raw_packets != last_packets)) {
-        last_packets = s_raw_packets;
+    uint32_t completions = s_rx_completions;
+    if (!s_streaming || completions != last_completions) {
+        last_completions = completions;
         last_check = now;
         last_progress = now;
         was_ready = false;
         rearmed = false;
         return;
     }
-    if (!rearm_requested && now - last_check < AUDIO_RX_CONFIG_TIMEOUT_MS) {
+    if (now - last_check < AUDIO_RX_CONFIG_TIMEOUT_MS) {
         return;
     }
     last_check = now;
@@ -215,36 +164,18 @@ static void audio_check_out(uint32_t now)
     uint8_t previous_index = *index;
     *index = USB_AUDIO_OUT_EP;
     volatile const uint8_t *rx_csr = (volatile const uint8_t *)(SOC_USB_REG_BASE + MUSB_RXCSR_OFFSET);
-    uint8_t csr_low = rx_csr[0];
-    uint8_t csr_high = rx_csr[1];
-    bool packet_ready = (csr_low & MUSB_RXCSR_PACKET_READY) != 0;
-    bool config_lost = (csr_high & MUSB_RXCSRH_ISO) == 0 || !(*rx_enable & AUDIO_RX_IRQ);
+    bool packet_ready = (rx_csr[0] & MUSB_RXCSR_PACKET_READY) != 0;
+    bool config_lost = (rx_csr[1] & MUSB_RXCSRH_ISO) == 0 || !(*rx_enable & AUDIO_RX_IRQ);
+    *index = previous_index;
     bool stalled = now - last_progress >= AUDIO_RX_TIMEOUT_MS;
-    bool recover = rearm_requested || (!rearmed && (config_lost || stalled));
+    bool recover = !rearmed && (config_lost || stalled);
     if (!recover && !stalled) {
-        *index = previous_index;
         return;
     }
-    spin_lock_irqsave(&s_lock, flags);
-    s_rx_hw.frame = *(volatile const uint16_t *)(SOC_USB_REG_BASE + MUSB_FRAME_OFFSET);
-    s_rx_hw.max_packet = *(volatile const uint16_t *)(SOC_USB_REG_BASE + MUSB_RXMAXP_OFFSET);
-    s_rx_hw.fifo_address = *(volatile const uint16_t *)(SOC_USB_REG_BASE + MUSB_RXFIFOADD_OFFSET);
-    s_rx_hw.count = *(volatile const uint16_t *)(SOC_USB_REG_BASE + MUSB_RXCOUNT_OFFSET);
-    s_rx_hw.irq_enable = *rx_enable;
-    s_rx_hw.csr = ((uint16_t)csr_high << 8) | csr_low;
-    s_rx_hw.fifo_size = *(volatile const uint8_t *)(SOC_USB_REG_BASE + MUSB_RXFIFOSZ_OFFSET);
-    s_rx_hw.address = *(volatile const uint8_t *)SOC_USB_REG_BASE;
-    s_rx_hw.power = *(volatile const uint8_t *)(SOC_USB_REG_BASE + 1);
-    s_rx_hw.lpm = *(volatile const uint8_t *)(SOC_USB_REG_BASE + MUSB_LPM_OFFSET);
-    spin_unlock_irqrestore(&s_lock, flags);
-    *index = previous_index;
 
     /* Recover the lost ISO setting immediately. If the host went idle with
      * the interface still selected, rearm only once until packets resume. */
     if (recover || (packet_ready && was_ready)) {
-        spin_lock_irqsave(&s_lock, flags);
-        ++s_rx_recoveries;
-        spin_unlock_irqrestore(&s_lock, flags);
         audio_flush_out(true);
         audio_arm_out();
         rearmed = true;
@@ -267,6 +198,7 @@ static void audio_set_stream(bool streaming)
 static void audio_out(uint8_t ep, uint32_t length)
 {
     (void)ep;
+    ++s_rx_completions;
     if (!s_streaming) {
         return;
     }
@@ -790,44 +722,8 @@ static void audio_status(char *out, int size, int argc, char **argv)
              (unsigned long)written, (unsigned long)failures, input_peak, output_peak);
 }
 
-static void audio_rx_status(char *out, int size, int argc, char **argv)
-{
-    (void)argc;
-    (void)argv;
-    uint32_t flags;
-    spin_lock_irqsave(&s_lock, flags);
-    uint32_t packets = s_raw_packets;
-    uint32_t bytes = s_raw_bytes;
-    uint32_t empty = s_raw_empty;
-    uint32_t invalid = s_raw_invalid;
-    uint32_t last = s_raw_last_length;
-    uint32_t arm_errors = s_rx_arm_errors;
-    uint32_t recoveries = s_rx_recoveries;
-    spin_unlock_irqrestore(&s_lock, flags);
-    snprintf(out, size, "OUT 0x04 packets=%lu bytes=%lu empty=%lu invalid=%lu last=%lu arm_errors=%lu recoveries=%lu\r\n",
-             (unsigned long)packets, (unsigned long)bytes, (unsigned long)empty,
-             (unsigned long)invalid, (unsigned long)last, (unsigned long)arm_errors,
-             (unsigned long)recoveries);
-}
-
-static void audio_rx_hw_status(char *out, int size, int argc, char **argv)
-{
-    (void)argv;
-    uint32_t flags;
-    spin_lock_irqsave(&s_lock, flags);
-    if (argc == 2) {
-        s_rx_rearm_requested = true;
-    }
-    snprintf(out, size, "frame=%u maxp=%u csr=%04x count=%u rxie=%04x fifo=%u/%u addr=%u power=%02x lpm=%02x\r\n",
-             s_rx_hw.frame, s_rx_hw.max_packet, s_rx_hw.csr, s_rx_hw.count, s_rx_hw.irq_enable,
-             s_rx_hw.fifo_address, s_rx_hw.fifo_size, s_rx_hw.address, s_rx_hw.power, s_rx_hw.lpm);
-    spin_unlock_irqrestore(&s_lock, flags);
-}
-
-static const struct cli_command s_audio_commands[] = {
-    { "usb_audio", "Show USB audio playback status", audio_status },
-    { "usb_audio_rx", "Show USB audio OUT packets before parsing", audio_rx_status },
-    { "usb_audio_hw", "Show USB audio RX hardware state [rearm]", audio_rx_hw_status },
+static const struct cli_command s_audio_status = {
+    "usb_audio", "Show USB audio playback status", audio_status,
 };
 
 static void audio_worker(beken_thread_arg_t arg)
@@ -933,7 +829,7 @@ bk_err_t usb_audio_init(void)
     if (ret != BK_OK) {
         rtos_deinit_semaphore(&s_ready);
     } else {
-        cli_register_commands(s_audio_commands, ARRAY_SIZE(s_audio_commands));
+        cli_register_commands(&s_audio_status, 1);
         ret = rtos_init_semaphore(&s_mic_ready, 1);
         if (ret == BK_OK) {
             ret = rtos_create_thread(&s_mic_worker, BEKEN_DEFAULT_WORKER_PRIORITY, "usb_mic",
