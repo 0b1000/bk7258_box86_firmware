@@ -17,7 +17,7 @@
 #define DISPLAY_OUT_EP 0x02
 #define DISPLAY_FS_MPS 64
 #define DISPLAY_HS_MPS 512
-#define DISPLAY_INTERFACE_COUNT 7
+#define DISPLAY_INTERFACE_COUNT 8
 #define DISPLAY_CONFIG_SIZE (USB_SIZEOF_CONFIG_DESC + 2 * USB_SIZEOF_INTERFACE_DESC + \
                              3 * USB_SIZEOF_ENDPOINT_DESC + 9 + USB_AUDIO_DESCRIPTOR_SIZE + \
                              USB_CAMERA_DESCRIPTOR_SIZE)
@@ -38,6 +38,12 @@
 /* The SDK's single-bus CherryUSB core does not expose negotiated speed. */
 #define MUSB_POWER_OFFSET 0x01
 #define MUSB_POWER_HSMODE (1u << 4)
+#define MUSB_INTRTX_OFFSET 0x02
+#define MUSB_INTRTXE_OFFSET 0x06
+#define MUSB_INDEX_OFFSET 0x0e
+#define MUSB_TXCSR_OFFSET 0x12
+#define MUSB_TXCSR_FLUSH (1U << 3)
+#define MUSB_TXCSR_CLEAR_TOGGLE (1U << 6)
 
 #define DISPLAY_CONFIG_BODY(mps) \
     USB_INTERFACE_DESCRIPTOR_INIT(0, 0, 2, 0xff, 0, 0, USB_STRING_PRODUCT_INDEX), \
@@ -65,7 +71,7 @@ static struct {
     uint8_t camera[2 * sizeof(DISPLAY_CAMERA_NAME)];
     uint8_t end;
 } s_descriptors = {
-    .device = {USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0xef, 2, 1, DISPLAY_VID, DISPLAY_PID, 0x0103, 1)},
+    .device = {USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0xef, 2, 1, DISPLAY_VID, DISPLAY_PID, 0x0106, 1)},
     .qualifier = {USB_SIZEOF_DEVICE_QUALIFIER_DESC, USB_DESCRIPTOR_TYPE_DEVICE_QUALIFIER,
                   WBVAL(USB_2_0), 0xef, 2, 1, USB_CTRL_EP_MPS, 1, 0},
     /* The legacy core scans endpoint descriptors through the end of the list.
@@ -107,6 +113,30 @@ int __wrap_usbd_ep_open(const struct usbd_endpoint_cfg *cfg)
     return ret;
 }
 
+int __real_usbd_ep_close(uint8_t ep);
+int __wrap_usbd_ep_close(uint8_t ep)
+{
+    if (ep != USB_MIC_IN_EP && ep != USB_CAMERA_EP) {
+        return __real_usbd_ep_close(ep);
+    }
+    uint8_t index = ep & 0x0f;
+    uint16_t mask = 1U << index;
+    if (s_open_iso_endpoints & mask) {
+        /* The host can stop polling with a packet still in the TX FIFO. */
+        volatile uint16_t *tx_enable = (volatile uint16_t *)(SOC_USB_REG_BASE + MUSB_INTRTXE_OFFSET);
+        volatile uint16_t *tx_status = (volatile uint16_t *)(SOC_USB_REG_BASE + MUSB_INTRTX_OFFSET);
+        volatile uint8_t *index_reg = (volatile uint8_t *)(SOC_USB_REG_BASE + MUSB_INDEX_OFFSET);
+        volatile uint8_t *tx_csr = (volatile uint8_t *)(SOC_USB_REG_BASE + MUSB_TXCSR_OFFSET);
+        uint8_t previous_index = *index_reg;
+        *tx_enable &= ~mask;
+        *index_reg = index;
+        *tx_csr = MUSB_TXCSR_FLUSH | MUSB_TXCSR_CLEAR_TOGGLE;
+        *index_reg = previous_index;
+        *tx_status = mask;
+    }
+    return 0;
+}
+
 static void usb_display_write_string(uint8_t *desc, size_t size, const char *string)
 {
     desc[0] = size;
@@ -125,9 +155,10 @@ static void usb_display_set_mps(uint8_t *config, uint16_t mps)
     config[DISPLAY_CONFIG_OUT_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET + 1] = (uint8_t)(mps >> 8);
     unsigned int audio_end = DISPLAY_CONFIG_SIZE - USB_CAMERA_DESCRIPTOR_SIZE;
     config[audio_end - USB_AUDIO_DESCRIPTOR_SIZE - 1] = mps == DISPLAY_HS_MPS ? 6 : 4;
+    unsigned int speaker_end = audio_end - USB_MIC_DESCRIPTOR_SIZE;
     config[audio_end - AUDIO_SIZEOF_CS_EP_GENERAL_DESC - 3] = mps == DISPLAY_HS_MPS ? 4 : 1;
-    config[audio_end - AUDIO_AS_DESCRIPTOR_INIT_LEN(1) - AUDIO_SIZEOF_CS_EP_GENERAL_DESC - 3] =
-        mps == DISPLAY_HS_MPS ? 4 : 1;
+    config[speaker_end - 9] = mps == DISPLAY_HS_MPS ? 4 : 1;
+    config[speaker_end - AUDIO_V2_AS_DESCRIPTOR_INIT_LEN - 1] = mps == DISPLAY_HS_MPS ? 7 : 8;
     config[DISPLAY_CONFIG_SIZE - 1] = mps == DISPLAY_HS_MPS ? 2 : 1;
 }
 
@@ -234,8 +265,7 @@ static void usb_display_event(uint8_t event, void *arg)
 }
 
 static struct usbd_interface s_display_interface = {
-    // The legacy core dispatches endpoint requests to interface 0.
-    .class_endpoint_handler = usb_audio_ep_control,
+    .class_endpoint_handler = usb_mic_ep_control,
     .notify_handler = usb_display_event,
 };
 

@@ -9,6 +9,7 @@
 
 /* Initialize after the media service and PSRAM are ready. */
 bk_err_t usb_panel_init(void);
+void usb_panel_refresh(void);
 
 /* These functions can run in USB interrupt context after initialization.
  * Each acquisition must end with either a full RGB565 frame submission

@@ -4,6 +4,8 @@
 #include <components/cherryusb/usb_hid.h>
 #include <driver/drv_tp.h>
 #include <os/os.h>
+#include "usb_osd.h"
+#include "usb_audio.h"
 #include "usb_panel.h"
 
 #define TOUCH_REPORT_ID 1
@@ -117,30 +119,42 @@ static void touch_worker(beken_thread_arg_t arg)
     (void)arg;
     tp_point_infor_t point;
     bool pending = false;
+    bool host_pressed = false;
     for (;;) {
+        bool forward = usb_osd_enabled(USB_OSD_TOUCH) && !usb_osd_is_open();
         if (!pending) {
             pending = drv_tp_read(&point) == BK_OK;
         }
-        if (pending) {
+        uint32_t flags = rtos_disable_int();
+        if (!s_configured) {
+            host_pressed = false;
+            pending = false;
+        } else if (!forward) {
+            pending = false;
+            if (host_pressed && !s_busy) {
+                s_report[1] = 0;
+                s_busy = usbd_ep_start_write(USB_TOUCH_EP, s_report, sizeof(s_report)) == 0;
+                host_pressed = !s_busy;
+            }
+        } else if (pending && !s_busy) {
             uint16_t x = (uint32_t)point.m_x * TOUCH_COORD_MAX / (USB_PANEL_WIDTH - 1);
             uint16_t y = (uint32_t)point.m_y * TOUCH_COORD_MAX / (USB_PANEL_HEIGHT - 1);
-            uint32_t flags = rtos_disable_int();
-            if (!s_configured) {
+            s_report[0] = TOUCH_REPORT_ID;
+            s_report[1] = point.m_state != 0;
+            s_report[2] = 0;
+            s_report[3] = x;
+            s_report[4] = x >> 8;
+            s_report[5] = y;
+            s_report[6] = y >> 8;
+            s_report[7] = 1;
+            s_busy = usbd_ep_start_write(USB_TOUCH_EP, s_report, sizeof(s_report)) == 0;
+            if (s_busy) {
+                host_pressed = point.m_state != 0;
                 pending = false;
-            } else if (!s_busy) {
-                s_report[0] = TOUCH_REPORT_ID;
-                s_report[1] = point.m_state != 0;
-                s_report[2] = 0;
-                s_report[3] = x;
-                s_report[4] = x >> 8;
-                s_report[5] = y;
-                s_report[6] = y >> 8;
-                s_report[7] = 1;
-                s_busy = usbd_ep_start_write(USB_TOUCH_EP, s_report, sizeof(s_report)) == 0;
-                pending = !s_busy;
             }
-            rtos_enable_int(flags);
         }
+        rtos_enable_int(flags);
+        usb_audio_poll();
         rtos_delay_milliseconds(4);
     }
 }

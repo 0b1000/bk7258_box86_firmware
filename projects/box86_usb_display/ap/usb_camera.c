@@ -10,6 +10,7 @@
 #include "frame_buffer.h"
 #include "spinlock.h"
 #include "tp_chsc5xxx.h"
+#include "usb_osd.h"
 
 #define TAG "usb_camer"
 #define CAMERA_POWER_GPIO GPIO_28
@@ -80,7 +81,7 @@ static void camera_complete(image_format_t format, frame_buffer_t *frame, int st
     uint32_t flags;
     spin_lock_irqsave(&s_camera_lock, flags);
     uint32_t now = rtos_get_time();
-    if (s_streaming && format == IMAGE_MJPEG && status == BK_OK &&
+    if (s_streaming && usb_osd_enabled(USB_OSD_CAMERA) && format == IMAGE_MJPEG && status == BK_OK &&
         frame->length >= 4 && frame->length <= CONFIG_JPEG_FRAME_SIZE &&
         (uint32_t)(now - s_last_frame_ms) >= 65) {
         if (s_ready_frame != NULL) {
@@ -106,6 +107,16 @@ static void camera_send(void)
     }
     uint32_t flags;
     spin_lock_irqsave(&s_camera_lock, flags);
+    if (!usb_osd_enabled(USB_OSD_CAMERA)) {
+        if (s_tx_frame != NULL) {
+            release_frame(s_tx_frame);
+            s_tx_frame = NULL;
+        }
+        if (s_ready_frame != NULL) {
+            release_frame(s_ready_frame);
+            s_ready_frame = NULL;
+        }
+    }
     if (s_tx_frame == NULL && s_ready_frame != NULL) {
         s_tx_frame = s_ready_frame;
         s_ready_frame = NULL;
@@ -186,6 +197,9 @@ static void camera_event(uint8_t event, void *arg)
     case USBD_EVENT_SET_INTERFACE:
         if (intf != NULL && intf->bInterfaceNumber == USB_CAMERA_STREAM_INTERFACE) {
             s_camera_selected = intf->bAlternateSetting == 1;
+            if (!s_camera_selected) {
+                s_tx_busy = false;
+            }
             set_stream(s_camera_selected);
         }
         break;
@@ -321,7 +335,7 @@ static void camera_worker(beken_thread_arg_t arg)
     for (;;) {
         uint32_t flags;
         spin_lock_irqsave(&s_camera_lock, flags);
-        bool active = s_streaming;
+        bool active = s_streaming && usb_osd_enabled(USB_OSD_CAMERA);
         uint32_t generation = s_generation;
         spin_unlock_irqrestore(&s_camera_lock, flags);
         if (handle != NULL && (!active || generation != opened)) {
@@ -337,7 +351,7 @@ static void camera_worker(beken_thread_arg_t arg)
             handle = camera_open();
             opened = generation;
         }
-        rtos_get_semaphore(&s_camera_ready, active && handle == NULL ? 1000 : BEKEN_WAIT_FOREVER);
+        rtos_get_semaphore(&s_camera_ready, active && handle == NULL ? 1000 : 50);
     }
 }
 

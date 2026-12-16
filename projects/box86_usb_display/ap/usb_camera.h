@@ -3,8 +3,8 @@
 #include <common/bk_err.h>
 #include <components/cherryusb/usb_video.h>
 
-#define USB_CAMERA_CONTROL_INTERFACE 5
-#define USB_CAMERA_STREAM_INTERFACE 6
+#define USB_CAMERA_CONTROL_INTERFACE 6
+#define USB_CAMERA_STREAM_INTERFACE 7
 #define USB_CAMERA_STRING_INDEX 6
 #define USB_CAMERA_EP 0x86
 #define USB_CAMERA_PACKET_SIZE 512

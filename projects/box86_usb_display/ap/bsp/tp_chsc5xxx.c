@@ -1,4 +1,5 @@
 #include "tp_chsc5xxx.h"
+#include "usb_osd.h"
 
 #include <string.h>
 #include <common/bk_include.h>
@@ -24,6 +25,8 @@
 
 /* Touch point definitions */
 #define CHSC5XXX_MAX_TOUCH_NUM       (10U)
+/* The OSD uses four local contacts while the host HID interface stays single-touch. */
+#define CHSC5XXX_TRACKED_POINTS      (5U)
 #define CHSC5XXX_HEADER_SIZE         (2U)
 #define CHSC5XXX_POINT_INFO_SIZE     (5U)
 #define CHSC5XXX_ALIGN_4(len)        (((len) + 3U) & ~3U)
@@ -327,14 +330,17 @@ static void tp_handle_points(tp_data_t *tp_data, bool *touch_active, uint8_t *id
 {
 	bool has_active_point = false;
 	bool has_up_point = false;
+	bool consumed = usb_osd_touch_frame(tp_data, CHSC5XXX_TRACKED_POINTS);
 
-	for (uint8_t i = 0; i < TP_SUPPORT_MAX_NUM; i++) {
+	for (uint8_t i = 0; i < CHSC5XXX_TRACKED_POINTS; i++) {
 		if ((tp_data[i].event == TP_EVENT_TYPE_DOWN) || (tp_data[i].event == TP_EVENT_TYPE_MOVE)) {
 			has_active_point = true;
 		} else if (tp_data[i].event == TP_EVENT_TYPE_UP) {
 			has_up_point = true;
 		}
-		tp_emit_point(&tp_data[i]);
+		if (!consumed) {
+			tp_emit_point(&tp_data[i]);
+		}
 	}
 
 	if (has_active_point) {
@@ -449,7 +455,7 @@ static bk_err_t tp_int_init(tp_int_type_t int_type_cfg)
 static void tp_process_task(beken_thread_arg_t arg)
 {
 	(void)arg;
-	tp_data_t tp_data[TP_SUPPORT_MAX_NUM];
+	tp_data_t tp_data[CHSC5XXX_TRACKED_POINTS];
 	bool touch_active = false;
 	uint8_t idle_poll_cnt = 0;
 
@@ -471,7 +477,7 @@ static void tp_process_task(beken_thread_arg_t arg)
 		}
 
 		os_memset(tp_data, 0x00, sizeof(tp_data));
-		bk_err_t read_ret = chsc5xxx_read_tp_info(TP_SUPPORT_MAX_NUM, tp_data);
+		bk_err_t read_ret = chsc5xxx_read_tp_info(CHSC5XXX_TRACKED_POINTS, tp_data);
 		if (read_ret == BK_ERR_I2C_ID_NOT_INIT) {
 			/* Shared I2C1 may be temporarily deinitialized by DVP camera; stay alive */
 			if (s_touch_active) {
@@ -561,7 +567,7 @@ int drv_tp_open(int hor_size, int ver_size, tp_mirror_type_t tp_mirror)
 	s_tp_device.ppi = ((uint32_t)hor_size << 16) | (uint32_t)ver_size;
 	s_tp_device.int_type = TP_INT_TYPE_FALLING_EDGE;
 	s_tp_device.refresh_rate = TP_DEFAULT_POLL_INTERVAL_MS;
-	s_tp_device.tp_num = TP_SUPPORT_MAX_NUM;
+	s_tp_device.tp_num = CHSC5XXX_TRACKED_POINTS;
 
 	s_tp_running = true;
 	if (tp_int_init(s_tp_device.int_type) != BK_OK) {
