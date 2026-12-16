@@ -1,0 +1,234 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#include "usb_display.h"
+
+#include <components/cherryusb/usbd_core.h>
+#include <components/cherryusb/usb_hid.h>
+#include <components/usb.h>
+
+#include "usb_audio.h"
+#include "usb_panel.h"
+#include "usb_touch.h"
+
+#define DISPLAY_VID 0x303a
+#define DISPLAY_PID 0x2986
+#define DISPLAY_IN_EP 0x81
+#define DISPLAY_OUT_EP 0x02
+#define DISPLAY_FS_MPS 64
+#define DISPLAY_HS_MPS 512
+#define DISPLAY_INTERFACE_COUNT 4
+#define DISPLAY_CONFIG_SIZE (USB_SIZEOF_CONFIG_DESC + 2 * USB_SIZEOF_INTERFACE_DESC + \
+                             3 * USB_SIZEOF_ENDPOINT_DESC + 9 + USB_AUDIO_DESCRIPTOR_SIZE)
+#define DISPLAY_ENDPOINT_MPS_OFFSET 4
+#define DISPLAY_CONFIG_IN_OFFSET (USB_SIZEOF_CONFIG_DESC + USB_SIZEOF_INTERFACE_DESC)
+#define DISPLAY_CONFIG_OUT_OFFSET (DISPLAY_CONFIG_IN_OFFSET + USB_SIZEOF_ENDPOINT_DESC)
+#define DISPLAY_HEADER_SIZE 16
+#define DISPLAY_TYPE_RGB565 0
+#define DISPLAY_RX_CHUNK_SIZE 4096
+#define DISPLAY_MANUFACTURER "CherryUSB"
+/* 451 KiB holds one 480x480 RGB565 frame and its 16-byte header. */
+#define DISPLAY_PRODUCT "cherryusb_R480x480_Ergb16_Fps30_Bl451"
+#define DISPLAY_SERIAL "BOX86USB"
+#define DISPLAY_AUDIO_NAME "Box86 Speaker"
+
+/* The SDK's single-bus CherryUSB core does not expose negotiated speed. */
+#define MUSB_POWER_OFFSET 0x01
+#define MUSB_POWER_HSMODE (1u << 4)
+
+#define DISPLAY_CONFIG_BODY(mps) \
+    USB_INTERFACE_DESCRIPTOR_INIT(0, 0, 2, 0xff, 0, 0, USB_STRING_PRODUCT_INDEX), \
+    USB_ENDPOINT_DESCRIPTOR_INIT(DISPLAY_IN_EP, USB_ENDPOINT_TYPE_BULK, mps, 0), \
+    USB_ENDPOINT_DESCRIPTOR_INIT(DISPLAY_OUT_EP, USB_ENDPOINT_TYPE_BULK, mps, 0), \
+    USB_INTERFACE_DESCRIPTOR_INIT(USB_TOUCH_INTERFACE, 0, 1, 3, 0, 0, 0), \
+    9, HID_DESCRIPTOR_TYPE_HID, WBVAL(0x0111), 0, 1, \
+    HID_DESCRIPTOR_TYPE_HID_REPORT, WBVAL(USB_TOUCH_DESCRIPTOR_SIZE), \
+    USB_ENDPOINT_DESCRIPTOR_INIT(USB_TOUCH_EP, USB_ENDPOINT_TYPE_INTERRUPT, USB_TOUCH_REPORT_SIZE, \
+                                 (mps) == DISPLAY_HS_MPS ? 6 : 4), \
+    USB_AUDIO_DESCRIPTORS((mps) == DISPLAY_HS_MPS ? 4 : 1)
+
+static struct {
+    uint8_t device[USB_SIZEOF_DEVICE_DESC];
+    uint8_t qualifier[USB_SIZEOF_DEVICE_QUALIFIER_DESC];
+    uint8_t other_speed_config[DISPLAY_CONFIG_SIZE];
+    uint8_t config[DISPLAY_CONFIG_SIZE];
+    uint8_t language[4];
+    uint8_t manufacturer[2 * sizeof(DISPLAY_MANUFACTURER)];
+    uint8_t product[2 * sizeof(DISPLAY_PRODUCT)];
+    uint8_t serial[2 * sizeof(DISPLAY_SERIAL)];
+    uint8_t audio[2 * sizeof(DISPLAY_AUDIO_NAME)];
+    uint8_t end;
+} s_descriptors = {
+    .device = {USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0xef, 2, 1, DISPLAY_VID, DISPLAY_PID, 0x0102, 1)},
+    .qualifier = {USB_SIZEOF_DEVICE_QUALIFIER_DESC, USB_DESCRIPTOR_TYPE_DEVICE_QUALIFIER,
+                  WBVAL(USB_2_0), 0xef, 2, 1, USB_CTRL_EP_MPS, 1, 0},
+    /* The legacy core scans endpoint descriptors through the end of the list.
+     * Place the other-speed endpoints first so the active config takes precedence. */
+    .other_speed_config = {USB_SIZEOF_CONFIG_DESC, USB_DESCRIPTOR_TYPE_OTHER_SPEED,
+                           WBVAL(DISPLAY_CONFIG_SIZE), DISPLAY_INTERFACE_COUNT, 1, 0,
+                           USB_CONFIG_BUS_POWERED, USB_CONFIG_POWER_MA(100),
+                           DISPLAY_CONFIG_BODY(DISPLAY_HS_MPS)},
+    .config = {USB_CONFIG_DESCRIPTOR_INIT(DISPLAY_CONFIG_SIZE, DISPLAY_INTERFACE_COUNT, 1,
+                                          USB_CONFIG_BUS_POWERED, 100),
+               DISPLAY_CONFIG_BODY(DISPLAY_FS_MPS)},
+    .language = {USB_LANGID_INIT(0x0409)},
+};
+
+/* Always request a multiple of both packet sizes. The MUSB driver completes
+ * the read early when the transfer ends in a short packet or ZLP. */
+static uint8_t s_rx_chunk[DISPLAY_RX_CHUNK_SIZE] __attribute__((aligned(4)));
+static uint8_t *s_pixels;
+static uint32_t s_pixels_received;
+static bool s_drop_frame;
+static bool s_configured;
+
+static void usb_display_write_string(uint8_t *desc, size_t size, const char *string)
+{
+    desc[0] = size;
+    desc[1] = USB_DESCRIPTOR_TYPE_STRING;
+    for (size_t i = 0; i < (size - 2) / 2; ++i) {
+        desc[2 + 2 * i] = (uint8_t)string[i];
+        desc[3 + 2 * i] = 0;
+    }
+}
+
+static void usb_display_set_mps(uint8_t *config, uint16_t mps)
+{
+    config[DISPLAY_CONFIG_IN_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET] = (uint8_t)mps;
+    config[DISPLAY_CONFIG_IN_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET + 1] = (uint8_t)(mps >> 8);
+    config[DISPLAY_CONFIG_OUT_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET] = (uint8_t)mps;
+    config[DISPLAY_CONFIG_OUT_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET + 1] = (uint8_t)(mps >> 8);
+    config[DISPLAY_CONFIG_SIZE - USB_AUDIO_DESCRIPTOR_SIZE - 1] = mps == DISPLAY_HS_MPS ? 6 : 4;
+    config[DISPLAY_CONFIG_SIZE - AUDIO_SIZEOF_CS_EP_GENERAL_DESC - 3] = mps == DISPLAY_HS_MPS ? 4 : 1;
+}
+
+static void usb_display_reset_frame(void)
+{
+    if (s_pixels != NULL) {
+        usb_panel_release(s_pixels);
+    }
+    s_pixels = NULL;
+    s_pixels_received = 0;
+    s_drop_frame = false;
+}
+
+static uint16_t usb_display_le16(const uint8_t *p)
+{
+    return (uint16_t)p[0] | (uint16_t)p[1] << 8;
+}
+
+static bool usb_display_valid_header(const uint8_t *data)
+{
+    /* The final little-endian word contains a 10-bit frame ID and 22-bit payload size. */
+    uint32_t payload_size = ((uint32_t)data[13] >> 2) |
+                            ((uint32_t)data[14] << 6) |
+                            ((uint32_t)data[15] << 14);
+
+    return data[2] == DISPLAY_TYPE_RGB565 &&
+           usb_display_le16(data + 4) == 0 && usb_display_le16(data + 6) == 0 &&
+           usb_display_le16(data + 8) == USB_PANEL_WIDTH &&
+           usb_display_le16(data + 10) == USB_PANEL_HEIGHT &&
+           payload_size == USB_PANEL_FRAME_SIZE;
+}
+
+static void usb_display_receive_chunk(const uint8_t *data, uint32_t length, bool transfer_end)
+{
+    if (!s_drop_frame && s_pixels == NULL) {
+        if (length >= DISPLAY_HEADER_SIZE && usb_display_valid_header(data)) {
+            s_pixels = usb_panel_acquire();
+            data += DISPLAY_HEADER_SIZE;
+            length -= DISPLAY_HEADER_SIZE;
+        }
+        s_drop_frame = s_pixels == NULL;
+    }
+
+    if (!s_drop_frame) {
+        if (length <= USB_PANEL_FRAME_SIZE - s_pixels_received) {
+            memcpy(s_pixels + s_pixels_received, data, length);
+            s_pixels_received += length;
+        } else {
+            usb_display_reset_frame();
+            s_drop_frame = true;
+        }
+    }
+
+    if (transfer_end) {
+        if (s_pixels != NULL && s_pixels_received == USB_PANEL_FRAME_SIZE) {
+            usb_panel_submit(s_pixels);
+            s_pixels = NULL;
+        }
+        usb_display_reset_frame();
+    }
+}
+
+static void usb_display_bulk_out(uint8_t ep, uint32_t nbytes)
+{
+    if (!s_configured) {
+        return;
+    }
+
+    usb_display_receive_chunk(s_rx_chunk, nbytes, nbytes < sizeof(s_rx_chunk));
+    usbd_ep_start_read(ep, s_rx_chunk, sizeof(s_rx_chunk));
+}
+
+static void usb_display_event(uint8_t event, void *arg)
+{
+    switch (event) {
+    case USBD_EVENT_RESET: {
+        uint8_t power = *(volatile const uint8_t *)(SOC_USB_REG_BASE + MUSB_POWER_OFFSET);
+        bool high_speed = (power & MUSB_POWER_HSMODE) != 0;
+        usb_display_set_mps(s_descriptors.config, high_speed ? DISPLAY_HS_MPS : DISPLAY_FS_MPS);
+        usb_display_set_mps(s_descriptors.other_speed_config, high_speed ? DISPLAY_FS_MPS : DISPLAY_HS_MPS);
+        s_configured = false;
+        usb_display_reset_frame();
+        break;
+    }
+    case USBD_EVENT_DISCONNECTED:
+        s_configured = false;
+        usb_display_reset_frame();
+        break;
+    case USBD_EVENT_SET_INTERFACE:
+        if (arg == NULL || !s_configured ||
+            ((const struct usb_interface_descriptor *)arg)->bInterfaceNumber != 0) {
+            break;
+        }
+        /* Reopening the only alternate setting also flushes the endpoint FIFO. */
+        /* fall through */
+    case USBD_EVENT_CONFIGURED:
+        usb_display_reset_frame();
+        s_configured = usbd_ep_start_read(DISPLAY_OUT_EP, s_rx_chunk, sizeof(s_rx_chunk)) == 0;
+        break;
+    default:
+        break;
+    }
+}
+
+static struct usbd_interface s_display_interface = {
+    // The legacy core dispatches endpoint requests to interface 0.
+    .class_endpoint_handler = usb_audio_ep_control,
+    .notify_handler = usb_display_event,
+};
+
+static struct usbd_endpoint s_display_out = {
+    .ep_addr = DISPLAY_OUT_EP,
+    .ep_cb = usb_display_bulk_out,
+};
+
+bk_err_t usb_display_init(void)
+{
+    static bool registered;
+
+    if (!registered) {
+        usb_display_write_string(s_descriptors.manufacturer, sizeof(s_descriptors.manufacturer), DISPLAY_MANUFACTURER);
+        usb_display_write_string(s_descriptors.product, sizeof(s_descriptors.product), DISPLAY_PRODUCT);
+        usb_display_write_string(s_descriptors.serial, sizeof(s_descriptors.serial), DISPLAY_SERIAL);
+        usb_display_write_string(s_descriptors.audio, sizeof(s_descriptors.audio), DISPLAY_AUDIO_NAME);
+        usbd_desc_register(s_descriptors.device);
+        usbd_add_interface(&s_display_interface);
+        usbd_add_endpoint(&s_display_out);
+        usb_touch_register();
+        usb_audio_register();
+        registered = true;
+    }
+
+    return bk_usb_open(USB_DEVICE_MODE);
+}

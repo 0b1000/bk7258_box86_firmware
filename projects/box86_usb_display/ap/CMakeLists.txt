@@ -1,0 +1,7 @@
+armino_component_register(
+    SRCS "ap_main.c;usb_display.c;usb_panel.c;usb_touch.c;usb_audio.c;bsp/lcd_box86.c;bsp/lcd_backlight.c;bsp/tp_chsc5xxx.c"
+    INCLUDE_DIRS ".;bsp"
+    PRIV_REQUIRES "bk_usb;bk_display;media_service;multimedia;audio_play;audio_pipeline;bk_cli"
+)
+
+armino_build_set_property(LINK_OPTIONS "-Wl,--wrap=usbd_ep_open,--wrap=rb_write" APPEND)
