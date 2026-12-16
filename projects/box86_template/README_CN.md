@@ -42,7 +42,7 @@ box86_template/
 ├── pj_config.mk                     # 工程级 Make 配置
 ├── partitions/bk7258/
 │   ├── auto_partitions.csv          # Flash 分区表
-│   └── ram_regions.csv              # SRAM / PSRAM 分区配置 (8 MB PSRAM)
+│   └── ram_regions.csv              # SRAM / PSRAM 分区配置 (16 MiB PSRAM)
 ├── cp/
 │   ├── CMakeLists.txt
 │   ├── cp_main.c                    # 启动 CP1/SMP 核

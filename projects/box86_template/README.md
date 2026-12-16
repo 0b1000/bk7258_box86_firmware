@@ -42,7 +42,7 @@ box86_template/
 ├── pj_config.mk                     # Project make overrides
 ├── partitions/bk7258/
 │   ├── auto_partitions.csv          # Flash partition layout
-│   └── ram_regions.csv              # SRAM / PSRAM layout (8 MB PSRAM)
+│   └── ram_regions.csv              # SRAM / PSRAM layout (16 MiB PSRAM)
 ├── cp/
 │   ├── CMakeLists.txt
 │   ├── cp_main.c                    # Boots CP1/SMP cores
