@@ -17,6 +17,8 @@
 #define BRIGHTNESS_MIN 10U
 #define CORNER_WIDTH (USB_PANEL_WIDTH * 3U / 10U)
 #define CORNER_HEIGHT (USB_PANEL_HEIGHT * 3U / 10U)
+#define CORNER_HOLD_MS 800U
+#define CORNER_HOLD_SLOP 16
 #define CARD_LEFT 24U
 #define CARD_WIDTH (USB_PANEL_WIDTH - 2U * CARD_LEFT)
 #define DONE_LEFT 366U
@@ -177,6 +179,44 @@ static unsigned int corner(const tp_data_t *point)
     return 0;
 }
 
+static bool moved_from(const tp_data_t *point, const tp_data_t *start)
+{
+    return point->track_id != start->track_id ||
+           abs((int)point->x_coordinate - start->x_coordinate) > CORNER_HOLD_SLOP ||
+           abs((int)point->y_coordinate - start->y_coordinate) > CORNER_HOLD_SLOP;
+}
+
+static bool diagonal_held(const tp_data_t *first, const tp_data_t *second)
+{
+    static unsigned int held_diagonal;
+    static tp_data_t start_top;
+    static tp_data_t start_bottom;
+
+    unsigned int diagonal = first != NULL && second != NULL ? corner(first) | corner(second) : 0;
+    /* Corner bits are left-top, right-top, left-bottom, right-bottom. */
+    if (diagonal != 0x09 && diagonal != 0x06) {
+        held_diagonal = 0;
+        return false;
+    }
+
+    const tp_data_t *top = first;
+    const tp_data_t *bottom = second;
+    if (first->y_coordinate > second->y_coordinate) {
+        top = second;
+        bottom = first;
+    }
+    if (diagonal != held_diagonal || moved_from(top, &start_top) || moved_from(bottom, &start_bottom)) {
+        held_diagonal = diagonal;
+        start_top = *top;
+        start_bottom = *bottom;
+    }
+    if (top->timestamp - start_top.timestamp < CORNER_HOLD_MS) {
+        return false;
+    }
+    held_diagonal = 0;
+    return true;
+}
+
 static unsigned int slider_position(unsigned int x)
 {
     if (x <= SLIDER_LEFT) {
@@ -195,14 +235,16 @@ bool usb_osd_touch_frame(const tp_data_t *points, size_t count)
     static unsigned int action;
     enum { NONE, CLOSE, TOGGLE_FIRST, BRIGHTNESS = TOGGLE_FIRST + USB_OSD_FEATURE_COUNT, VOLUME };
 
-    unsigned int mask = 0;
     unsigned int active = 0;
+    const tp_data_t *first = NULL;
     const tp_data_t *point = NULL;
     for (size_t i = 0; i < count; ++i) {
         if (points[i].event == TP_EVENT_TYPE_DOWN || points[i].event == TP_EVENT_TYPE_MOVE) {
             point = &points[i];
+            if (active == 0) {
+                first = point;
+            }
             ++active;
-            mask |= corner(point);
         }
     }
 
@@ -215,15 +257,16 @@ bool usb_osd_touch_frame(const tp_data_t *points, size_t count)
     if (!(state & USB_OSD_MENU_OPEN)) {
         pressed = false;
         action = NONE;
-        if (active == 4 && mask == 0x0f) {
+        if (diagonal_held(first, active == 2 ? point : NULL)) {
             wait_release = true;
             set_state_bits(USB_OSD_MENU_OPEN, USB_OSD_MENU_OPEN);
-            BK_LOGI("usb_osd", "Opened by four-corner touch\r\n");
+            BK_LOGI("usb_osd", "Opened by diagonal hold\r\n");
             return true;
         }
         return false;
     }
 
+    diagonal_held(NULL, NULL);
     if (active == 0) {
         if (pressed && action == CLOSE) {
             set_state_bits(USB_OSD_MENU_OPEN, 0);

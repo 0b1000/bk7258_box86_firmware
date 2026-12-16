@@ -1,5 +1,6 @@
 #include "tp_chsc5xxx.h"
 #include "usb_osd.h"
+#include "usb_touch.h"
 
 #include <string.h>
 #include <common/bk_include.h>
@@ -25,8 +26,7 @@
 
 /* Touch point definitions */
 #define CHSC5XXX_MAX_TOUCH_NUM       (10U)
-/* The OSD uses four local contacts while the host HID interface stays single-touch. */
-#define CHSC5XXX_TRACKED_POINTS      (5U)
+#define CHSC5XXX_TRACKED_POINTS      USB_TOUCH_MAX_CONTACTS
 #define CHSC5XXX_HEADER_SIZE         (2U)
 #define CHSC5XXX_POINT_INFO_SIZE     (5U)
 #define CHSC5XXX_ALIGN_4(len)        (((len) + 3U) & ~3U)
@@ -79,19 +79,8 @@
 #define TP_THREAD_PRIORITY           (4)
 #define TP_THREAD_STACK_SIZE         (2048)
 #define TP_DEFAULT_POLL_INTERVAL_MS  (20U)
-#define TP_IDLE_POLL_MAX_COUNT       (10U)
-#define TP_MOVE_NOTIFY_INTERVAL_MS   (5U)
 
-/* Point ring buffer */
-typedef struct {
-	tp_point_infor_t items[TP_DATA_QUEUE_MAX_SIZE];
-	uint16_t head;
-	uint16_t tail;
-	uint16_t count;
-	beken_mutex_t mutex;
-} bsp_tp_queue_t;
-
-static bsp_tp_queue_t s_queue = {0};
+static beken_mutex_t s_touch_bus;
 static beken_semaphore_t s_tp_sema = NULL;
 static beken_thread_t s_tp_thread = NULL;
 static volatile bool s_tp_running = false;
@@ -100,25 +89,21 @@ static volatile bool s_tp_task_alive = false;
 static tp_device_t s_tp_device = {0};
 static tp_touch_event_notify s_event_notify_func = NULL;
 static void *s_event_notify_arg = NULL;
-static int s_tp_hor_size = 480;
-static int s_tp_ver_size = 480;
 static tp_mirror_type_t s_tp_mirror = TP_MIRROR_NONE;
 
 static uint8_t s_read_buff[CHSC5XXX_MAX_READ_SIZE];
-static bool s_touch_active = false;
-static tp_data_t s_last_point = {0};
 
 void box86_touch_bus_lock(void)
 {
-	if (s_queue.mutex != NULL) {
-		rtos_lock_mutex(&s_queue.mutex);
+	if (s_touch_bus != NULL) {
+		rtos_lock_mutex(&s_touch_bus);
 	}
 }
 
 void box86_touch_bus_unlock(void)
 {
-	if (s_queue.mutex != NULL) {
-		rtos_unlock_mutex(&s_queue.mutex);
+	if (s_touch_bus != NULL) {
+		rtos_unlock_mutex(&s_touch_bus);
 	}
 }
 
@@ -226,16 +211,6 @@ static void chsc5xxx_parse_points(const uint8_t *raw_buf, tp_data_t *out_data, u
 	}
 }
 
-static void chsc5xxx_synthesize_up(tp_data_t *pt_out)
-{
-	*pt_out = s_last_point;
-	pt_out->event = TP_EVENT_TYPE_UP;
-	pt_out->timestamp = rtos_get_time();
-	s_touch_active = false;
-	LOGV("%s: synthesized UP id=%u x=%u y=%u\r\n",
-	     __func__, pt_out->track_id, pt_out->x_coordinate, pt_out->y_coordinate);
-}
-
 static bk_err_t chsc5xxx_read_tp_info(uint8_t max_num, tp_data_t *pt_out)
 {
 	if ((pt_out == NULL) || (max_num == 0U)) {
@@ -258,104 +233,37 @@ static bk_err_t chsc5xxx_read_tp_info(uint8_t max_num, tp_data_t *pt_out)
 
 	os_memset(pt_out, 0x00, max_num * sizeof(tp_data_t));
 
-	uint8_t event_type = s_read_buff[0];
-	if (event_type != CHSC5XXX_EVENT_NORMAL) {
-		LOGV("%s: unknown event_type=0x%02X\r\n", __func__, event_type);
-		if (s_touch_active) {
-			chsc5xxx_synthesize_up(&pt_out[0]);
-		}
-		return BK_OK;
+	if (s_read_buff[0] == CHSC5XXX_EVENT_NORMAL) {
+		uint8_t finger_num = s_read_buff[1] & 0x0FU;
+		chsc5xxx_parse_points(s_read_buff, pt_out, MIN(finger_num, points_to_read));
 	}
-
-	uint8_t finger_num = s_read_buff[1] & 0x0FU;
-	if (finger_num > points_to_read) {
-		finger_num = points_to_read;
-	}
-
-	if (finger_num == 0U) {
-		if (s_touch_active) {
-			chsc5xxx_synthesize_up(&pt_out[0]);
-		}
-		return BK_OK;
-	}
-
-	chsc5xxx_parse_points(s_read_buff, pt_out, finger_num);
-
-	bool has_active = false;
-	bool has_up = false;
-	for (uint8_t i = 0; i < finger_num; i++) {
-		if ((pt_out[i].event == TP_EVENT_TYPE_DOWN) || (pt_out[i].event == TP_EVENT_TYPE_MOVE)) {
-			if (!has_active) {
-				s_last_point = pt_out[i];
-			}
-			has_active = true;
-		} else if (pt_out[i].event == TP_EVENT_TYPE_UP) {
-			has_up = true;
-		}
-	}
-
-	if (has_active) {
-		s_touch_active = true;
-	} else if (has_up) {
-		s_touch_active = false;
-	} else if (s_touch_active) {
-		chsc5xxx_synthesize_up(&pt_out[0]);
-	}
-
 	return BK_OK;
 }
 
-static void tp_emit_point(const tp_data_t *tp_data)
+static bool tp_handle_points(tp_data_t *points, uint16_t width, uint16_t height)
 {
-	static uint32_t s_last_move_ts = 0;
-
-	if (tp_data->event == TP_EVENT_TYPE_DOWN) {
-		s_last_move_ts = tp_data->timestamp;
-		drv_tp_write(tp_data->x_coordinate, tp_data->y_coordinate, 1U);
-	} else if (tp_data->event == TP_EVENT_TYPE_MOVE) {
-		if ((tp_data->timestamp - s_last_move_ts) >= TP_MOVE_NOTIFY_INTERVAL_MS) {
-			s_last_move_ts = tp_data->timestamp;
-			drv_tp_write(tp_data->x_coordinate, tp_data->y_coordinate, 1U);
+	bool active = false;
+	for (size_t i = 0; i < CHSC5XXX_TRACKED_POINTS; ++i) {
+		tp_data_t *point = &points[i];
+		if (point->event == TP_EVENT_TYPE_DOWN || point->event == TP_EVENT_TYPE_MOVE) {
+			active = true;
+			point->x_coordinate = MIN(point->x_coordinate, width - 1U);
+			point->y_coordinate = MIN(point->y_coordinate, height - 1U);
+			if (s_tp_mirror == TP_MIRROR_X_COORD || s_tp_mirror == TP_MIRROR_X_Y_COORD) {
+				point->x_coordinate = width - point->x_coordinate - 1U;
+			}
+			if (s_tp_mirror == TP_MIRROR_Y_COORD || s_tp_mirror == TP_MIRROR_X_Y_COORD) {
+				point->y_coordinate = height - point->y_coordinate - 1U;
+			}
 		}
-	} else if (tp_data->event == TP_EVENT_TYPE_UP) {
-		drv_tp_write(tp_data->x_coordinate, tp_data->y_coordinate, 0U);
 	}
 
-	if (s_event_notify_func != NULL) {
+	bool consumed = usb_osd_touch_frame(points, CHSC5XXX_TRACKED_POINTS);
+	usb_touch_submit(points, consumed ? 0 : CHSC5XXX_TRACKED_POINTS);
+	if (!consumed && s_event_notify_func != NULL) {
 		s_event_notify_func(s_event_notify_arg);
 	}
-}
-
-static void tp_handle_points(tp_data_t *tp_data, bool *touch_active, uint8_t *idle_poll_cnt)
-{
-	bool has_active_point = false;
-	bool has_up_point = false;
-	bool consumed = usb_osd_touch_frame(tp_data, CHSC5XXX_TRACKED_POINTS);
-
-	for (uint8_t i = 0; i < CHSC5XXX_TRACKED_POINTS; i++) {
-		if ((tp_data[i].event == TP_EVENT_TYPE_DOWN) || (tp_data[i].event == TP_EVENT_TYPE_MOVE)) {
-			has_active_point = true;
-		} else if (tp_data[i].event == TP_EVENT_TYPE_UP) {
-			has_up_point = true;
-		}
-		if (!consumed) {
-			tp_emit_point(&tp_data[i]);
-		}
-	}
-
-	if (has_active_point) {
-		*touch_active = true;
-		*idle_poll_cnt = 0;
-	} else if (has_up_point) {
-		*touch_active = false;
-		*idle_poll_cnt = 0;
-	} else if (*touch_active) {
-		(*idle_poll_cnt)++;
-		if (*idle_poll_cnt >= TP_IDLE_POLL_MAX_COUNT) {
-			*touch_active = false;
-			*idle_poll_cnt = 0;
-		}
-	}
+	return active;
 }
 
 static bool tp_is_int_active(void)
@@ -457,7 +365,8 @@ static void tp_process_task(beken_thread_arg_t arg)
 	(void)arg;
 	tp_data_t tp_data[CHSC5XXX_TRACKED_POINTS];
 	bool touch_active = false;
-	uint8_t idle_poll_cnt = 0;
+	uint16_t width = s_tp_device.ppi >> 16;
+	uint16_t height = s_tp_device.ppi;
 
 	s_tp_task_alive = true;
 
@@ -476,23 +385,14 @@ static void tp_process_task(beken_thread_arg_t arg)
 			continue;
 		}
 
-		os_memset(tp_data, 0x00, sizeof(tp_data));
 		bk_err_t read_ret = chsc5xxx_read_tp_info(CHSC5XXX_TRACKED_POINTS, tp_data);
-		if (read_ret == BK_ERR_I2C_ID_NOT_INIT) {
-			/* Shared I2C1 may be temporarily deinitialized by DVP camera; stay alive */
-			if (s_touch_active) {
-				chsc5xxx_synthesize_up(&tp_data[0]);
-				tp_emit_point(&tp_data[0]);
+		if (read_ret != BK_OK) {
+			if (read_ret != BK_ERR_I2C_ID_NOT_INIT) {
+				LOGE("%s: read tp info fail (ret=%d)\r\n", __func__, read_ret);
 			}
-			touch_active = false;
-			idle_poll_cnt = 0;
-		} else if (read_ret != BK_OK) {
-			LOGE("%s: read tp info fail (ret=%d)\r\n", __func__, read_ret);
-			touch_active = false;
-			idle_poll_cnt = 0;
-		} else {
-			tp_handle_points(tp_data, &touch_active, &idle_poll_cnt);
+			memset(tp_data, 0, sizeof(tp_data));
 		}
+		touch_active = tp_handle_points(tp_data, width, height);
 
 		if (s_tp_running) {
 			BK_LOG_ON_ERR(bk_gpio_enable_interrupt(BSP_TP_CHSC5XXX_INT_GPIO));
@@ -514,17 +414,12 @@ int drv_tp_open(int hor_size, int ver_size, tp_mirror_type_t tp_mirror)
 		return kNoErr;
 	}
 
-	os_memset(&s_queue, 0x00, sizeof(s_queue));
-	if (rtos_init_mutex(&s_queue.mutex) != kNoErr) {
-		LOGE("%s: init queue mutex fail\r\n", __func__);
+	if (rtos_init_mutex(&s_touch_bus) != kNoErr) {
+		LOGE("%s: init I2C mutex fail\r\n", __func__);
 		return kGeneralErr;
 	}
 
-	s_tp_hor_size = hor_size;
-	s_tp_ver_size = ver_size;
 	s_tp_mirror = tp_mirror;
-	s_touch_active = false;
-	os_memset(&s_last_point, 0x00, sizeof(s_last_point));
 	os_memset(&s_tp_device, 0x00, sizeof(s_tp_device));
 
 	tp_gpio_reset_init();
@@ -595,9 +490,9 @@ err_exit:
 		rtos_deinit_semaphore(&s_tp_sema);
 		s_tp_sema = NULL;
 	}
-	if (s_queue.mutex != NULL) {
-		rtos_deinit_mutex(&s_queue.mutex);
-		s_queue.mutex = NULL;
+	if (s_touch_bus != NULL) {
+		rtos_deinit_mutex(&s_touch_bus);
+		s_touch_bus = NULL;
 	}
 	return kGeneralErr;
 }
@@ -625,77 +520,12 @@ int drv_tp_close(void)
 		s_tp_sema = NULL;
 	}
 
-	if (s_queue.mutex != NULL) {
-		rtos_deinit_mutex(&s_queue.mutex);
-		s_queue.mutex = NULL;
+	if (s_touch_bus != NULL) {
+		rtos_deinit_mutex(&s_touch_bus);
+		s_touch_bus = NULL;
 	}
 
-	s_touch_active = false;
-	os_memset(&s_last_point, 0x00, sizeof(s_last_point));
 	os_memset(&s_tp_device, 0x00, sizeof(s_tp_device));
-	return kNoErr;
-}
-
-int drv_tp_read(tp_point_infor_t *point)
-{
-	if ((point == NULL) || (s_queue.mutex == NULL)) {
-		return kGeneralErr;
-	}
-
-	rtos_lock_mutex(&s_queue.mutex);
-	if (s_queue.count == 0U) {
-		rtos_unlock_mutex(&s_queue.mutex);
-		return kGeneralErr;
-	}
-
-	*point = s_queue.items[s_queue.head];
-	s_queue.head = (uint16_t)((s_queue.head + 1U) % TP_DATA_QUEUE_MAX_SIZE);
-	s_queue.count--;
-	point->m_need_continue = (s_queue.count > 0U) ? 1U : 0U;
-	rtos_unlock_mutex(&s_queue.mutex);
-
-	return kNoErr;
-}
-
-int drv_tp_write(uint16_t x, uint16_t y, uint16_t state)
-{
-	if (s_queue.mutex == NULL) {
-		return kGeneralErr;
-	}
-
-	uint16_t mapped_x = x;
-	uint16_t mapped_y = y;
-
-	if (mapped_x >= (uint16_t)s_tp_hor_size) {
-		mapped_x = (uint16_t)(s_tp_hor_size - 1);
-	}
-	if (mapped_y >= (uint16_t)s_tp_ver_size) {
-		mapped_y = (uint16_t)(s_tp_ver_size - 1);
-	}
-
-	if (s_tp_mirror == TP_MIRROR_X_COORD) {
-		mapped_x = (uint16_t)(s_tp_hor_size - mapped_x - 1);
-	} else if (s_tp_mirror == TP_MIRROR_Y_COORD) {
-		mapped_y = (uint16_t)(s_tp_ver_size - mapped_y - 1);
-	} else if (s_tp_mirror == TP_MIRROR_X_Y_COORD) {
-		mapped_x = (uint16_t)(s_tp_hor_size - mapped_x - 1);
-		mapped_y = (uint16_t)(s_tp_ver_size - mapped_y - 1);
-	}
-
-	rtos_lock_mutex(&s_queue.mutex);
-	if (s_queue.count < TP_DATA_QUEUE_MAX_SIZE) {
-		tp_point_infor_t *dst = &s_queue.items[s_queue.tail];
-		dst->m_x = mapped_x;
-		dst->m_y = mapped_y;
-		dst->m_state = state;
-		dst->m_need_continue = 0;
-		s_queue.tail = (uint16_t)((s_queue.tail + 1U) % TP_DATA_QUEUE_MAX_SIZE);
-		s_queue.count++;
-	} else {
-		LOGW("%s: tp queue full\r\n", __func__);
-	}
-	rtos_unlock_mutex(&s_queue.mutex);
-
 	return kNoErr;
 }
 

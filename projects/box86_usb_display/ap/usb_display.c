@@ -71,7 +71,7 @@ static struct {
     uint8_t camera[2 * sizeof(DISPLAY_CAMERA_NAME)];
     uint8_t end;
 } s_descriptors = {
-    .device = {USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0xef, 2, 1, DISPLAY_VID, DISPLAY_PID, 0x0106, 1)},
+    .device = {USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0xef, 2, 1, DISPLAY_VID, DISPLAY_PID, 0x0107, 1)},
     .qualifier = {USB_SIZEOF_DEVICE_QUALIFIER_DESC, USB_DESCRIPTOR_TYPE_DEVICE_QUALIFIER,
                   WBVAL(USB_2_0), 0xef, 2, 1, USB_CTRL_EP_MPS, 1, 0},
     /* The legacy core scans endpoint descriptors through the end of the list.
