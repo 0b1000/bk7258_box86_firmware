@@ -105,6 +105,20 @@ static uint8_t s_read_buff[CHSC5XXX_MAX_READ_SIZE];
 static bool s_touch_active = false;
 static tp_data_t s_last_point = {0};
 
+void box86_touch_bus_lock(void)
+{
+	if (s_queue.mutex != NULL) {
+		rtos_lock_mutex(&s_queue.mutex);
+	}
+}
+
+void box86_touch_bus_unlock(void)
+{
+	if (s_queue.mutex != NULL) {
+		rtos_unlock_mutex(&s_queue.mutex);
+	}
+}
+
 static bk_err_t chsc5xxx_i2c_read_uint32(uint8_t dev_addr, uint32_t reg, uint8_t *buff, uint16_t len)
 {
 	if ((buff == NULL) || (len == 0U)) {
@@ -118,15 +132,16 @@ static bk_err_t chsc5xxx_i2c_read_uint32(uint8_t dev_addr, uint32_t reg, uint8_t
 		(uint8_t)(reg & 0xFFU),
 	};
 
+	box86_touch_bus_lock();
 	bk_err_t ret = bk_i2c_master_write(BSP_TP_CHSC5XXX_I2C_ID, dev_addr,
 	                                   addr_buf, sizeof(addr_buf),
 	                                   CHSC5XXX_I2C_TIMEOUT_MS);
-	if (ret != BK_OK) {
-		return ret;
+	if (ret == BK_OK) {
+		ret = bk_i2c_master_read(BSP_TP_CHSC5XXX_I2C_ID, dev_addr,
+		                         buff, len, CHSC5XXX_I2C_TIMEOUT_MS);
 	}
-
-	return bk_i2c_master_read(BSP_TP_CHSC5XXX_I2C_ID, dev_addr,
-	                          buff, len, CHSC5XXX_I2C_TIMEOUT_MS);
+	box86_touch_bus_unlock();
+	return ret;
 }
 
 static bool chsc5xxx_is_valid_ic_type(uint8_t ic_type)

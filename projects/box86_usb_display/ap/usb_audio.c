@@ -1,6 +1,7 @@
 #include "usb_audio.h"
 
 #include <audio_play.h>
+#include <audio_record.h>
 #include <stdio.h>
 #include "FreeRTOS.h"
 #include <components/bk_audio/audio_pipeline/ringbuf.h>
@@ -39,23 +40,18 @@ static int16_t s_volume = AUDIO_VOLUME_INITIAL;
 static bool s_mute;
 static bool s_streaming;
 static bool s_stream_selected;
-static bool s_endpoint_open;
-
-/* This SDK's MUSB close is a no-op. Reopening an endpoint consumes fresh
- * FIFO space, so keep the same allocation across playback start and stop. */
-int __real_usbd_ep_open(const struct usbd_endpoint_cfg *cfg);
-int __wrap_usbd_ep_open(const struct usbd_endpoint_cfg *cfg)
-{
-    if (cfg->ep_addr != USB_AUDIO_OUT_EP) {
-        return __real_usbd_ep_open(cfg);
-    }
-    if (s_endpoint_open) {
-        return 0;
-    }
-    int ret = __real_usbd_ep_open(cfg);
-    s_endpoint_open = ret == 0;
-    return ret;
-}
+static beken_mutex_t s_audio_hardware;
+static beken_semaphore_t s_mic_ready;
+static beken_thread_t s_mic_worker;
+static bool s_mic_selected;
+static bool s_mic_active;
+static uint32_t s_mic_generation;
+static uint32_t s_mic_head;
+static uint32_t s_mic_tail;
+static int16_t s_mic_ring[2048];
+static int16_t s_mic_packet[USB_MIC_PACKET_SIZE / 2] __attribute__((aligned(4)));
+static bool s_mic_buffered;
+static bool s_mic_busy;
 
 int __real_rb_write(ringbuf_handle_t ring, char *data, int len, TickType_t timeout);
 int __wrap_rb_write(ringbuf_handle_t ring, char *data, int len, TickType_t timeout)
@@ -64,6 +60,15 @@ int __wrap_rb_write(ringbuf_handle_t ring, char *data, int len, TickType_t timeo
         timeout = BK_MS_TO_TICKS(AUDIO_WRITE_TIMEOUT_MS);
     }
     return __real_rb_write(ring, data, len, timeout);
+}
+
+int __real_rb_read(ringbuf_handle_t ring, char *data, int len, TickType_t timeout);
+int __wrap_rb_read(ringbuf_handle_t ring, char *data, int len, TickType_t timeout)
+{
+    if (timeout == BEKEN_WAIT_FOREVER && rtos_is_current_thread(&s_mic_worker)) {
+        timeout = BK_MS_TO_TICKS(AUDIO_WRITE_TIMEOUT_MS);
+    }
+    return __real_rb_read(ring, data, len, timeout);
 }
 
 static int16_t read_sample(const uint8_t *bytes)
@@ -109,10 +114,64 @@ static void audio_out(uint8_t ep, uint32_t length)
     usbd_ep_start_read(ep, s_usb_packet, sizeof(s_usb_packet));
 }
 
+static void mic_send(void)
+{
+    if (!s_mic_active || s_mic_busy) {
+        return;
+    }
+    uint32_t flags;
+    spin_lock_irqsave(&s_lock, flags);
+    unsigned int available = s_mic_head - s_mic_tail;
+    unsigned int count = USB_AUDIO_RATE / 1000;
+    if (available >= AUDIO_FRAME_SAMPLES) {
+        s_mic_buffered = true;
+    }
+    if (s_mic_buffered && available >= count - 1) {
+        if (available > AUDIO_FRAME_SAMPLES * 2) {
+            ++count;
+        } else if (available < AUDIO_FRAME_SAMPLES / 2) {
+            --count;
+        }
+        for (unsigned int i = 0; i < count; ++i) {
+            s_mic_packet[i] = s_mic_ring[s_mic_tail++ % ARRAY_SIZE(s_mic_ring)];
+        }
+    } else {
+        s_mic_buffered = false;
+        memset(s_mic_packet, 0, count * sizeof(int16_t));
+    }
+    spin_unlock_irqrestore(&s_lock, flags);
+    s_mic_busy = usbd_ep_start_write(USB_MIC_IN_EP, (const uint8_t *)s_mic_packet,
+                                   count * sizeof(int16_t)) == 0;
+}
+
+static void mic_in(uint8_t ep, uint32_t length)
+{
+    (void)ep;
+    (void)length;
+    s_mic_busy = false;
+    mic_send();
+}
+
+static void mic_set_stream(bool active)
+{
+    if (s_mic_ready == NULL || s_mic_active == active) {
+        return;
+    }
+    uint32_t flags;
+    spin_lock_irqsave(&s_lock, flags);
+    s_mic_active = active;
+    s_mic_tail = s_mic_head;
+    s_mic_buffered = false;
+    ++s_mic_generation;
+    spin_unlock_irqrestore(&s_lock, flags);
+    rtos_set_semaphore(&s_mic_ready);
+    mic_send();
+}
+
 static void audio_event(uint8_t event, void *arg)
 {
-    if (event == USBD_EVENT_RESET) {
-        s_endpoint_open = false;
+    if (event == USBD_EVENT_RESET || event == USBD_EVENT_DISCONNECTED) {
+        s_mic_busy = false;
     }
     if (s_ready == NULL) {
         return;
@@ -125,17 +184,31 @@ static void audio_event(uint8_t event, void *arg)
     case USBD_EVENT_CONFIGURED:
         s_stream_selected = false;
         audio_set_stream(false);
+        s_mic_selected = false;
+        mic_set_stream(false);
         break;
     case USBD_EVENT_SUSPEND:
         audio_set_stream(false);
+        mic_set_stream(false);
         break;
     case USBD_EVENT_SET_INTERFACE:
-        if (intf == NULL || intf->bInterfaceNumber != USB_AUDIO_STREAM_INTERFACE) {
+        if (intf == NULL) {
+            break;
+        }
+        if (intf->bInterfaceNumber == USB_MIC_INTERFACE) {
+            s_mic_selected = intf->bAlternateSetting == 1;
+            mic_set_stream(s_mic_selected);
+            break;
+        }
+        if (intf->bInterfaceNumber != USB_AUDIO_STREAM_INTERFACE) {
             break;
         }
         s_stream_selected = intf->bAlternateSetting == 1;
-        /* fall through */
+        audio_set_stream(s_stream_selected &&
+                         usbd_ep_start_read(USB_AUDIO_OUT_EP, s_usb_packet, sizeof(s_usb_packet)) == 0);
+        break;
     case USBD_EVENT_RESUME:
+        mic_set_stream(s_mic_selected);
         audio_set_stream(s_stream_selected &&
                          usbd_ep_start_read(USB_AUDIO_OUT_EP, s_usb_packet, sizeof(s_usb_packet)) == 0);
         break;
@@ -200,7 +273,8 @@ static int audio_feature_control(struct usb_setup_packet *setup, uint8_t **data,
 
 int usb_audio_ep_control(struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
 {
-    if (setup->wIndex != USB_AUDIO_OUT_EP || setup->wValue != (AUDIO_EP_CONTROL_SAMPLING_FEQ << 8) ||
+    if ((setup->wIndex != USB_AUDIO_OUT_EP && setup->wIndex != USB_MIC_IN_EP) ||
+        setup->wValue != (AUDIO_EP_CONTROL_SAMPLING_FEQ << 8) ||
         setup->wLength != 3) {
         return -1;
     }
@@ -233,6 +307,9 @@ static struct usbd_interface s_audio_stream = {
     .notify_handler = audio_event,
 };
 
+static struct usbd_interface s_mic_interface;
+static struct usbd_endpoint s_mic_in = { .ep_addr = USB_MIC_IN_EP, .ep_cb = mic_in };
+
 static struct usbd_endpoint s_audio_out = {
     .ep_addr = USB_AUDIO_OUT_EP,
     .ep_cb = audio_out,
@@ -242,7 +319,9 @@ void usb_audio_register(void)
 {
     usbd_add_interface(&s_audio_control);
     usbd_add_interface(&s_audio_stream);
+    usbd_add_interface(&s_mic_interface);
     usbd_add_endpoint(&s_audio_out);
+    usbd_add_endpoint(&s_mic_in);
 }
 
 static audio_play_t *open_speaker(void)
@@ -251,11 +330,13 @@ static audio_play_t *open_speaker(void)
     config.sampRate = USB_AUDIO_RATE;
     config.frame_size = AUDIO_FRAME_SAMPLES * sizeof(int16_t);
     config.pool_size = 3 * config.frame_size;
+    rtos_lock_mutex(&s_audio_hardware);
     audio_play_t *speaker = audio_play_create(AUDIO_PLAY_ONBOARD_SPEAKER, &config);
     if (speaker != NULL && audio_play_open(speaker) != BK_OK) {
         audio_play_destroy(speaker);
         speaker = NULL;
     }
+    rtos_unlock_mutex(&s_audio_hardware);
     if (speaker != NULL) {
         bk_gpio_set_output_high(SPEAKER_PA_GPIO);
         rtos_delay_milliseconds(SPEAKER_PA_SETTLE_MS);
@@ -266,11 +347,85 @@ static audio_play_t *open_speaker(void)
 static bool close_speaker(audio_play_t *speaker)
 {
     bk_gpio_set_output_low(SPEAKER_PA_GPIO);
-    if (audio_play_close(speaker) != BK_OK) {
+    rtos_lock_mutex(&s_audio_hardware);
+    bk_err_t ret = audio_play_close(speaker);
+    rtos_unlock_mutex(&s_audio_hardware);
+    if (ret != BK_OK) {
         return false;
     }
     audio_play_destroy(speaker);
     return true;
+}
+
+static void mic_worker(beken_thread_arg_t arg)
+{
+    (void)arg;
+    int16_t frame[AUDIO_FRAME_SAMPLES];
+    audio_record_t *mic = NULL;
+    uint32_t opened = 0;
+
+    for (;;) {
+        uint32_t flags;
+        spin_lock_irqsave(&s_lock, flags);
+        bool active = s_mic_active;
+        uint32_t generation = s_mic_generation;
+        spin_unlock_irqrestore(&s_lock, flags);
+
+        if (mic != NULL && (!active || opened != generation)) {
+            rtos_lock_mutex(&s_audio_hardware);
+            bk_err_t ret = audio_record_close(mic);
+            rtos_unlock_mutex(&s_audio_hardware);
+            if (ret != BK_OK) {
+                rtos_delay_milliseconds(100);
+                continue;
+            }
+            audio_record_destroy(mic);
+            mic = NULL;
+        }
+        if (!active) {
+            rtos_get_semaphore(&s_mic_ready, BEKEN_WAIT_FOREVER);
+        } else if (mic == NULL) {
+            audio_record_cfg_t cfg = DEFAULT_AUDIO_RECORD_CONFIG();
+            cfg.sampRate = USB_AUDIO_RATE;
+            cfg.nChans = 1;
+            cfg.adc_gain = 0x2d;
+            cfg.mic_mode = AUDIO_MIC_MODE_DIFFEN;
+            cfg.frame_size = sizeof(frame);
+            cfg.pool_size = 3 * sizeof(frame);
+            rtos_lock_mutex(&s_audio_hardware);
+            mic = audio_record_create(AUDIO_RECORD_ONBOARD_MIC, &cfg);
+            if (mic != NULL && audio_record_open(mic) != BK_OK) {
+                audio_record_destroy(mic);
+                mic = NULL;
+            }
+            rtos_unlock_mutex(&s_audio_hardware);
+            opened = generation;
+            if (mic == NULL) {
+                BK_LOGE(TAG, "Microphone open failed\r\n");
+                rtos_delay_milliseconds(250);
+            } else {
+                BK_LOGI(TAG, "USB microphone started at 48 kHz\r\n");
+            }
+        } else {
+            int bytes = audio_record_read_data(mic, (char *)frame, sizeof(frame));
+            if (bytes <= 0) {
+                opened = generation - 1;
+                continue;
+            }
+            unsigned int count = (unsigned int)bytes / sizeof(int16_t);
+            spin_lock_irqsave(&s_lock, flags);
+            if (s_mic_active && generation == s_mic_generation) {
+                unsigned int free = ARRAY_SIZE(s_mic_ring) - (s_mic_head - s_mic_tail);
+                if (count > free) {
+                    s_mic_tail += count - free;
+                }
+                for (unsigned int i = 0; i < count; ++i) {
+                    s_mic_ring[s_mic_head++ % ARRAY_SIZE(s_mic_ring)] = frame[i];
+                }
+            }
+            spin_unlock_irqrestore(&s_lock, flags);
+        }
+    }
 }
 
 static void audio_status(char *out, int size, int argc, char **argv)
@@ -393,6 +548,7 @@ bk_err_t usb_audio_init(void)
     BK_RETURN_ON_ERR(bk_gpio_disable_input(SPEAKER_PA_GPIO));
     BK_RETURN_ON_ERR(bk_gpio_enable_output(SPEAKER_PA_GPIO));
     BK_RETURN_ON_ERR(bk_gpio_set_output_low(SPEAKER_PA_GPIO));
+    BK_RETURN_ON_ERR(rtos_init_mutex(&s_audio_hardware));
     BK_RETURN_ON_ERR(rtos_init_semaphore(&s_ready, 1));
     bk_err_t ret = rtos_create_thread(&s_worker, BEKEN_DEFAULT_WORKER_PRIORITY, "usb_audio",
                                       audio_worker, 3072, NULL);
@@ -400,6 +556,14 @@ bk_err_t usb_audio_init(void)
         rtos_deinit_semaphore(&s_ready);
     } else {
         cli_register_commands(&s_audio_status, 1);
+        ret = rtos_init_semaphore(&s_mic_ready, 1);
+        if (ret == BK_OK) {
+            ret = rtos_create_thread(&s_mic_worker, BEKEN_DEFAULT_WORKER_PRIORITY, "usb_mic",
+                                     mic_worker, 3072, NULL);
+            if (ret != BK_OK) {
+                rtos_deinit_semaphore(&s_mic_ready);
+            }
+        }
     }
     return ret;
 }

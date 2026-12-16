@@ -5,6 +5,7 @@
 
 #include "media_service.h"
 #include "usb_audio.h"
+#include "usb_camera.h"
 #include "usb_display.h"
 #include "usb_panel.h"
 #include "usb_touch.h"
@@ -40,6 +41,11 @@ int main(void)
     ret = usb_audio_init();
     if (ret != BK_OK) {
         BK_LOGE(TAG, "USB audio init failed: %d\r\n", ret);
+    }
+
+    ret = usb_camera_init();
+    if (ret != BK_OK) {
+        BK_LOGE(TAG, "USB camera init failed: %d\r\n", ret);
     }
 
     ret = usb_display_init();

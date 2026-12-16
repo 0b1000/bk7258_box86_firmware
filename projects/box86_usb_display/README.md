@@ -1,6 +1,6 @@
 # Box86 USB 副屏
 
-此工程基于 `box86_template`。480×480 RGB LCD 通过 CherryUSB Display 协议接收 RGB565 画面，CHSC5xxx 通过 USB HID 回传单点触摸。USB Audio 播放使用 Box86 内置扬声器。
+此工程基于 `box86_template`。480×480 RGB LCD 通过 CherryUSB Display 协议接收 RGB565 画面，CHSC5xxx 通过 USB HID 回传单点触摸。内置扬声器和麦克风通过 USB Audio 提供给主机，板载摄像头通过 UVC 提供给主机。
 
 ## 编译和烧录
 
@@ -21,6 +21,8 @@ make run PORT=/dev/ttyUSB0
 
 在 Windows 的「设置 → 系统 → 声音 → 输出」中选择 **Box86 Speaker**，即可通过 Box86 内置扬声器播放。系统自带的 USB Audio 驱动支持音量和静音。固件接收 48 kHz、16 位立体声 PCM 并混成单声道，驱动板载 DAC 和 GPIO_5 功放。
 
+在 Windows 的「设置 → 系统 → 声音 → 输入」中选择 **Box86 Microphone**。摄像头可在相机或会议软件中选择 **Box86 Camera**。麦克风在 USB 上提供 48 kHz、16 位单声道 PCM，摄像头提供 640×480、15 FPS 的 MJPEG。主机打开对应输入时，固件启动采集。
+
 Linux 上可以用 `lsusb -d 303a:2986` 检查枚举。使用上游 xfz1986 DRM 模块时，确认其 USB 驱动绑定到显示接口 0，触摸交给 HID 驱动，音频交给 `snd-usb-audio`。[Linux 显示驱动源码](https://github.com/chuanjinpang/win10_idd_xfz1986_usb_graphic_driver_display/tree/main/linux_xfz1986_usb_graphic_driver)
 
 ## USB 传输
@@ -29,4 +31,4 @@ Linux 上可以用 `lsusb -d 303a:2986` 检查枚举。使用上游 xfz1986 DRM 
 
 每个全帧包含 16 字节协议头和 460800 字节像素数据。头部的类型为 RGB565（0），坐标为 `(0, 0)`，宽高为 480×480，`payload_total` 为像素数据的字节数。发送端应在每个帧传输末尾产生短包。接收端校验帧类型、尺寸和长度后交给 LCD，保留上一帧直到收到下一张有效全帧。[CherryUSB Display 参考](https://github.com/cherry-embedded/CherryUSB/blob/master/demo/display/usbdisplay_template.c)
 
-USB Audio Class 1.0 使用接口 2 控制音量和静音，接口 3 通过等时 OUT `0x04` 接收 PCM。接口 3 的备用设置 1 启用播放。
+USB Audio Class 1.0 使用接口 2 控制扬声器音量和静音，接口 3 通过等时 OUT `0x04` 接收播放 PCM，接口 4 通过等时 IN `0x85` 发送麦克风 PCM。UVC 1.0 使用接口 5 控制摄像头，接口 6 通过等时 IN `0x86` 发送 MJPEG。

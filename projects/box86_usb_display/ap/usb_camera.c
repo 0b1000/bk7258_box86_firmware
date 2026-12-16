@@ -1,0 +1,371 @@
+#include "usb_camera.h"
+
+#include <components/bk_camera_ctlr.h>
+#include <components/cherryusb/usbd_core.h>
+#include <components/dvp_camera.h>
+#include <components/log.h>
+#include <driver/gpio.h>
+#include <driver/i2c.h>
+#include <os/os.h>
+#include "frame_buffer.h"
+#include "spinlock.h"
+#include "tp_chsc5xxx.h"
+
+#define TAG "usb_camer"
+#define CAMERA_POWER_GPIO GPIO_28
+#define CAMERA_FRAME_COUNT 3
+#define UVC_PROBE_SIZE 26
+#define UVC_HEADER_SIZE 2
+
+static beken_semaphore_t s_camera_ready;
+static SPINLOCK_SECTION volatile spinlock_t s_camera_lock = SPIN_LOCK_INIT;
+static frame_buffer_t *s_frames[CAMERA_FRAME_COUNT];
+static unsigned int s_free_frames;
+static frame_buffer_t *s_ready_frame;
+static frame_buffer_t *s_tx_frame;
+static uint32_t s_tx_offset;
+static uint32_t s_last_frame_ms;
+static uint32_t s_generation;
+static uint8_t s_fid;
+static bool s_camera_selected;
+static bool s_streaming;
+static bool s_tx_busy;
+static uint8_t s_usb_packet[USB_CAMERA_PACKET_SIZE] __attribute__((aligned(4)));
+
+static const struct video_probe_and_commit_controls s_probe = {
+    .hintUnion.bmHint = 1,
+    .bFormatIndex = 1,
+    .bFrameIndex = 1,
+    .dwFrameInterval = USB_CAMERA_INTERVAL,
+    .dwMaxVideoFrameSize = CONFIG_JPEG_FRAME_SIZE,
+    .dwMaxPayloadTransferSize = USB_CAMERA_PACKET_SIZE,
+};
+
+_Static_assert(offsetof(struct video_probe_and_commit_controls, dwClockFrequency) == UVC_PROBE_SIZE,
+               "UVC 1.0 probe layout");
+
+static void release_frame(frame_buffer_t *frame)
+{
+    for (unsigned int i = 0; i < CAMERA_FRAME_COUNT; ++i) {
+        if (s_frames[i] == frame) {
+            s_free_frames |= 1U << i;
+            break;
+        }
+    }
+}
+
+static frame_buffer_t *camera_alloc(image_format_t format, uint32_t size)
+{
+    if (format != IMAGE_MJPEG || size > CONFIG_JPEG_FRAME_SIZE) {
+        return NULL;
+    }
+    uint32_t flags;
+    frame_buffer_t *frame = NULL;
+    spin_lock_irqsave(&s_camera_lock, flags);
+    if (s_free_frames != 0) {
+        unsigned int index = __builtin_ctz(s_free_frames);
+        s_free_frames &= ~(1U << index);
+        frame = s_frames[index];
+        frame->length = 0;
+    }
+    spin_unlock_irqrestore(&s_camera_lock, flags);
+    return frame;
+}
+
+static void camera_complete(image_format_t format, frame_buffer_t *frame, int status)
+{
+    if (frame == NULL) {
+        return;
+    }
+    uint32_t flags;
+    spin_lock_irqsave(&s_camera_lock, flags);
+    uint32_t now = rtos_get_time();
+    if (s_streaming && format == IMAGE_MJPEG && status == BK_OK &&
+        frame->length >= 4 && frame->length <= CONFIG_JPEG_FRAME_SIZE &&
+        (uint32_t)(now - s_last_frame_ms) >= 65) {
+        if (s_ready_frame != NULL) {
+            release_frame(s_ready_frame);
+        }
+        s_ready_frame = frame;
+        s_last_frame_ms = now;
+    } else {
+        release_frame(frame);
+    }
+    spin_unlock_irqrestore(&s_camera_lock, flags);
+}
+
+static const bk_dvp_callback_t s_callbacks = {
+    .malloc = camera_alloc,
+    .complete = camera_complete,
+};
+
+static void camera_send(void)
+{
+    if (!s_streaming || s_tx_busy) {
+        return;
+    }
+    uint32_t flags;
+    spin_lock_irqsave(&s_camera_lock, flags);
+    if (s_tx_frame == NULL && s_ready_frame != NULL) {
+        s_tx_frame = s_ready_frame;
+        s_ready_frame = NULL;
+        s_tx_offset = 0;
+        s_fid ^= 1;
+    }
+    uint32_t size = 0;
+    s_usb_packet[0] = UVC_HEADER_SIZE;
+    s_usb_packet[1] = 0x80 | s_fid;
+    if (s_tx_frame != NULL) {
+        size = s_tx_frame->length - s_tx_offset;
+        if (size > sizeof(s_usb_packet) - UVC_HEADER_SIZE) {
+            size = sizeof(s_usb_packet) - UVC_HEADER_SIZE;
+        } else {
+            s_usb_packet[1] |= 0x02;
+        }
+        memcpy(s_usb_packet + UVC_HEADER_SIZE, s_tx_frame->frame + s_tx_offset, size);
+    }
+    if (usbd_ep_start_write(USB_CAMERA_EP, s_usb_packet, size + UVC_HEADER_SIZE) == 0) {
+        s_tx_busy = true;
+        s_tx_offset += size;
+        if (s_tx_frame != NULL && s_tx_offset == s_tx_frame->length) {
+            release_frame(s_tx_frame);
+            s_tx_frame = NULL;
+        }
+    }
+    spin_unlock_irqrestore(&s_camera_lock, flags);
+}
+
+static void camera_in(uint8_t ep, uint32_t size)
+{
+    (void)ep;
+    (void)size;
+    s_tx_busy = false;
+    camera_send();
+}
+
+static void set_stream(bool active)
+{
+    if (s_camera_ready == NULL || s_streaming == active) {
+        return;
+    }
+    uint32_t flags;
+    spin_lock_irqsave(&s_camera_lock, flags);
+    s_streaming = active;
+    ++s_generation;
+    s_last_frame_ms = rtos_get_time() - 65;
+    if (s_tx_frame != NULL) {
+        release_frame(s_tx_frame);
+        s_tx_frame = NULL;
+    }
+    if (s_ready_frame != NULL) {
+        release_frame(s_ready_frame);
+        s_ready_frame = NULL;
+    }
+    spin_unlock_irqrestore(&s_camera_lock, flags);
+    rtos_set_semaphore(&s_camera_ready);
+    camera_send();
+}
+
+static void camera_event(uint8_t event, void *arg)
+{
+    const struct usb_interface_descriptor *intf = arg;
+    switch (event) {
+    case USBD_EVENT_RESET:
+    case USBD_EVENT_DISCONNECTED:
+    case USBD_EVENT_CONFIGURED:
+        s_camera_selected = false;
+        s_tx_busy = false;
+        set_stream(false);
+        break;
+    case USBD_EVENT_SUSPEND:
+        set_stream(false);
+        break;
+    case USBD_EVENT_RESUME:
+        set_stream(s_camera_selected);
+        break;
+    case USBD_EVENT_SET_INTERFACE:
+        if (intf != NULL && intf->bInterfaceNumber == USB_CAMERA_STREAM_INTERFACE) {
+            s_camera_selected = intf->bAlternateSetting == 1;
+            set_stream(s_camera_selected);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static int camera_control(struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
+{
+    if (setup->wIndex != USB_CAMERA_CONTROL_INTERFACE ||
+        setup->wValue != (VIDEO_VC_REQUEST_ERROR_CODE_CONTROL << 8)) {
+        return -1;
+    }
+    if (setup->bRequest == VIDEO_REQUEST_GET_CUR || setup->bRequest == VIDEO_REQUEST_GET_INFO) {
+        (*data)[0] = setup->bRequest == VIDEO_REQUEST_GET_INFO ? 1 : 0;
+        *len = 1;
+        return 0;
+    }
+    return -1;
+}
+
+static int camera_stream_control(struct usb_setup_packet *setup, uint8_t **data, uint32_t *len)
+{
+    if (setup->wIndex != USB_CAMERA_STREAM_INTERFACE ||
+        (setup->wValue != (VIDEO_VS_PROBE_CONTROL << 8) &&
+         setup->wValue != (VIDEO_VS_COMMIT_CONTROL << 8))) {
+        return -1;
+    }
+    switch (setup->bRequest) {
+    case VIDEO_REQUEST_SET_CUR:
+        // There is one advertised format and interval. Some UVC 1.1 hosts use a longer request.
+        return setup->wLength >= UVC_PROBE_SIZE &&
+               ((*data)[2] <= 1 && (*data)[3] <= 1) ? 0 : -1;
+    case VIDEO_REQUEST_GET_CUR:
+    case VIDEO_REQUEST_GET_MIN:
+    case VIDEO_REQUEST_GET_MAX:
+    case VIDEO_REQUEST_GET_DEF:
+        *data = (uint8_t *)&s_probe;
+        *len = UVC_PROBE_SIZE;
+        return 0;
+    case VIDEO_REQUEST_GET_RES:
+        memset(*data, 0, UVC_PROBE_SIZE);
+        *len = UVC_PROBE_SIZE;
+        return 0;
+    case VIDEO_REQUEST_GET_INFO:
+        (*data)[0] = 3;
+        *len = 1;
+        return 0;
+    case VIDEO_REQUEST_GET_LEN:
+        (*data)[0] = UVC_PROBE_SIZE;
+        (*data)[1] = 0;
+        *len = 2;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+static struct usbd_interface s_camera_control = { .class_interface_handler = camera_control };
+static struct usbd_interface s_camera_stream = {
+    .class_interface_handler = camera_stream_control,
+    .notify_handler = camera_event,
+};
+static struct usbd_endpoint s_camera_in = { .ep_addr = USB_CAMERA_EP, .ep_cb = camera_in };
+
+void usb_camera_register(void)
+{
+    usbd_add_interface(&s_camera_control);
+    usbd_add_interface(&s_camera_stream);
+    usbd_add_endpoint(&s_camera_in);
+}
+
+static void restore_touch_bus(void)
+{
+    const i2c_config_t cfg = { .baud_rate = I2C_BAUD_RATE_100KHZ, .addr_mode = I2C_ADDR_MODE_7BIT };
+    BK_LOG_ON_ERR(bk_i2c_init(BSP_TP_CHSC5XXX_I2C_ID, &cfg));
+}
+
+static bk_camera_ctlr_handle_t camera_open(void)
+{
+    bk_dvp_ctlr_config_t cfg = {
+        .config = {
+            .i2c_config = { .id = I2C_ID_1, .scl_pin = 0, .sda_pin = 1, .baud_rate = I2C_BAUD_RATE_100KHZ },
+            .reset_pin = GPIO_50,
+            .pwdn_pin = 0xff,
+            .io_config = {
+                .data_width = SENSOR_BITS_WIDTH_8BIT,
+                .data_pin = {32, 33, 34, 35, 36, 37, 38, 39},
+                .vsync_pin = 31, .hsync_pin = 30, .xclk_pin = 27, .pclk_pin = 29,
+            },
+            .clk_source = MCLK_24M,
+            .img_format = IMAGE_MJPEG,
+            .width = USB_CAMERA_WIDTH,
+            .height = USB_CAMERA_HEIGHT,
+            .fps = FPS15,
+        },
+        .cbs = &s_callbacks,
+    };
+
+    bk_gpio_set_output_high(CAMERA_POWER_GPIO);
+    rtos_delay_milliseconds(20);
+    box86_touch_bus_lock();
+    bk_camera_ctlr_handle_t handle = NULL;
+    const dvp_sensor_config_t *sensor = bk_dvp_detect(&cfg.config);
+    if (sensor != NULL && (sensor->ppi_cap & PPI_CAP_640X480)) {
+        cfg.config.clk_source = sensor->clk;
+        if (!(sensor->fps_cap & FPS15)) {
+            cfg.config.fps = sensor->def_fps;
+        }
+        if (bk_camera_dvp_ctlr_new(&handle, &cfg) == AVDK_ERR_OK &&
+            bk_camera_open(handle) == AVDK_ERR_OK) {
+            box86_touch_bus_unlock();
+            BK_LOGI(TAG, "Camera started: %s %ux%u MJPEG\r\n", sensor->name, USB_CAMERA_WIDTH, USB_CAMERA_HEIGHT);
+            return handle;
+        }
+        if (handle != NULL) {
+            bk_camera_delete(handle);
+        }
+    }
+    restore_touch_bus();
+    box86_touch_bus_unlock();
+    bk_gpio_set_output_low(CAMERA_POWER_GPIO);
+    BK_LOGE(TAG, "Camera open failed, sensor=%s\r\n", sensor != NULL ? sensor->name : "none");
+    return NULL;
+}
+
+static void camera_worker(beken_thread_arg_t arg)
+{
+    (void)arg;
+    bk_camera_ctlr_handle_t handle = NULL;
+    uint32_t opened = 0;
+    for (;;) {
+        uint32_t flags;
+        spin_lock_irqsave(&s_camera_lock, flags);
+        bool active = s_streaming;
+        uint32_t generation = s_generation;
+        spin_unlock_irqrestore(&s_camera_lock, flags);
+        if (handle != NULL && (!active || generation != opened)) {
+            box86_touch_bus_lock();
+            bk_camera_close(handle);
+            bk_camera_delete(handle);
+            restore_touch_bus();
+            box86_touch_bus_unlock();
+            bk_gpio_set_output_low(CAMERA_POWER_GPIO);
+            handle = NULL;
+        }
+        if (active && handle == NULL) {
+            handle = camera_open();
+            opened = generation;
+        }
+        rtos_get_semaphore(&s_camera_ready, active && handle == NULL ? 1000 : BEKEN_WAIT_FOREVER);
+    }
+}
+
+bk_err_t usb_camera_init(void)
+{
+    BK_RETURN_ON_ERR(bk_gpio_enable_output(CAMERA_POWER_GPIO));
+    BK_RETURN_ON_ERR(bk_gpio_set_output_low(CAMERA_POWER_GPIO));
+    BK_RETURN_ON_ERR(rtos_init_semaphore(&s_camera_ready, 1));
+    bk_err_t ret = BK_ERR_NO_MEM;
+    for (unsigned int i = 0; i < CAMERA_FRAME_COUNT; ++i) {
+        s_frames[i] = frame_buffer_encode_malloc(CONFIG_JPEG_FRAME_SIZE);
+        if (s_frames[i] == NULL) {
+            goto failed;
+        }
+        s_free_frames |= 1U << i;
+    }
+    ret = rtos_create_thread(NULL, BEKEN_DEFAULT_WORKER_PRIORITY, "usb_camera", camera_worker, 3072, NULL);
+    if (ret == BK_OK) {
+        return BK_OK;
+    }
+failed:
+    for (unsigned int i = 0; i < CAMERA_FRAME_COUNT; ++i) {
+        if (s_frames[i] != NULL) {
+            frame_buffer_encode_free(s_frames[i]);
+            s_frames[i] = NULL;
+        }
+    }
+    s_free_frames = 0;
+    rtos_deinit_semaphore(&s_camera_ready);
+    return ret;
+}
