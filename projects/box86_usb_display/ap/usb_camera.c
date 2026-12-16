@@ -17,6 +17,13 @@
 #define CAMERA_FRAME_COUNT 3
 #define UVC_PROBE_SIZE 26
 #define UVC_HEADER_SIZE 2
+#define UVC_HEADER_EOF (1U << 1)
+#define UVC_HEADER_ERROR (1U << 6)
+#define UVC_HEADER_END (1U << 7)
+#define PRIVACY_FRAME_INTERVAL_MS ((USB_CAMERA_INTERVAL + 9999U) / 10000U)
+
+extern const uint8_t usb_camera_privacy_start[];
+extern const uint8_t usb_camera_privacy_end[];
 
 static beken_semaphore_t s_camera_ready;
 static SPINLOCK_SECTION volatile spinlock_t s_camera_lock = SPIN_LOCK_INIT;
@@ -24,13 +31,17 @@ static frame_buffer_t *s_frames[CAMERA_FRAME_COUNT];
 static unsigned int s_free_frames;
 static frame_buffer_t *s_ready_frame;
 static frame_buffer_t *s_tx_frame;
+static const uint8_t *s_tx_data;
+static uint32_t s_tx_length;
 static uint32_t s_tx_offset;
 static uint32_t s_last_frame_ms;
+static uint32_t s_last_privacy_ms;
 static uint32_t s_generation;
 static uint8_t s_fid;
 static bool s_camera_selected;
 static bool s_streaming;
 static bool s_tx_busy;
+static bool s_privacy_started;
 static uint8_t s_usb_packet[USB_CAMERA_PACKET_SIZE] __attribute__((aligned(4)));
 
 static const struct video_probe_and_commit_controls s_probe = {
@@ -100,6 +111,15 @@ static const bk_dvp_callback_t s_callbacks = {
     .complete = camera_complete,
 };
 
+static void release_tx_frame(void)
+{
+    if (s_tx_frame != NULL) {
+        release_frame(s_tx_frame);
+        s_tx_frame = NULL;
+    }
+    s_tx_data = NULL;
+}
+
 static void camera_send(void)
 {
     if (!s_streaming || s_tx_busy) {
@@ -107,40 +127,60 @@ static void camera_send(void)
     }
     uint32_t flags;
     spin_lock_irqsave(&s_camera_lock, flags);
-    if (!usb_osd_enabled(USB_OSD_CAMERA)) {
+    bool enabled = usb_osd_enabled(USB_OSD_CAMERA);
+    uint8_t header = UVC_HEADER_END;
+    if (enabled) {
+        s_privacy_started = false;
+    } else {
         if (s_tx_frame != NULL) {
-            release_frame(s_tx_frame);
-            s_tx_frame = NULL;
+            /* Discard a partial live JPEG at the host before the privacy frame. */
+            if (s_tx_offset != 0) {
+                header |= UVC_HEADER_ERROR | UVC_HEADER_EOF;
+            }
+            release_tx_frame();
         }
         if (s_ready_frame != NULL) {
             release_frame(s_ready_frame);
             s_ready_frame = NULL;
         }
     }
-    if (s_tx_frame == NULL && s_ready_frame != NULL) {
-        s_tx_frame = s_ready_frame;
-        s_ready_frame = NULL;
-        s_tx_offset = 0;
-        s_fid ^= 1;
+    if (s_tx_data == NULL && !(header & UVC_HEADER_ERROR)) {
+        if (enabled && s_ready_frame != NULL) {
+            s_tx_frame = s_ready_frame;
+            s_ready_frame = NULL;
+            s_tx_data = s_tx_frame->frame;
+            s_tx_length = s_tx_frame->length;
+        } else if (!enabled) {
+            uint32_t now = rtos_get_time();
+            if (!s_privacy_started || now - s_last_privacy_ms >= PRIVACY_FRAME_INTERVAL_MS) {
+                s_tx_data = usb_camera_privacy_start;
+                s_tx_length = usb_camera_privacy_end - usb_camera_privacy_start;
+                s_last_privacy_ms = now;
+                s_privacy_started = true;
+            }
+        }
+        if (s_tx_data != NULL) {
+            s_tx_offset = 0;
+            s_fid ^= 1;
+        }
     }
     uint32_t size = 0;
     s_usb_packet[0] = UVC_HEADER_SIZE;
-    s_usb_packet[1] = 0x80 | s_fid;
-    if (s_tx_frame != NULL) {
-        size = s_tx_frame->length - s_tx_offset;
+    s_usb_packet[1] = header | s_fid;
+    if (s_tx_data != NULL) {
+        size = s_tx_length - s_tx_offset;
         if (size > sizeof(s_usb_packet) - UVC_HEADER_SIZE) {
             size = sizeof(s_usb_packet) - UVC_HEADER_SIZE;
         } else {
-            s_usb_packet[1] |= 0x02;
+            s_usb_packet[1] |= UVC_HEADER_EOF;
         }
-        memcpy(s_usb_packet + UVC_HEADER_SIZE, s_tx_frame->frame + s_tx_offset, size);
+        memcpy(s_usb_packet + UVC_HEADER_SIZE, s_tx_data + s_tx_offset, size);
     }
     if (usbd_ep_start_write(USB_CAMERA_EP, s_usb_packet, size + UVC_HEADER_SIZE) == 0) {
         s_tx_busy = true;
         s_tx_offset += size;
-        if (s_tx_frame != NULL && s_tx_offset == s_tx_frame->length) {
-            release_frame(s_tx_frame);
-            s_tx_frame = NULL;
+        if (s_tx_data != NULL && s_tx_offset == s_tx_length) {
+            release_tx_frame();
         }
     }
     spin_unlock_irqrestore(&s_camera_lock, flags);
@@ -164,10 +204,8 @@ static void set_stream(bool active)
     s_streaming = active;
     ++s_generation;
     s_last_frame_ms = rtos_get_time() - 65;
-    if (s_tx_frame != NULL) {
-        release_frame(s_tx_frame);
-        s_tx_frame = NULL;
-    }
+    s_privacy_started = false;
+    release_tx_frame();
     if (s_ready_frame != NULL) {
         release_frame(s_ready_frame);
         s_ready_frame = NULL;

@@ -271,8 +271,7 @@ static void audio_out(uint8_t ep, uint32_t length)
         return;
     }
 
-    if (usb_osd_enabled(USB_OSD_SPEAKER) &&
-        length != 0 && length <= sizeof(s_usb_packet) && length % 4 == 0) {
+    if (length != 0 && length <= sizeof(s_usb_packet) && length % 4 == 0) {
         uint32_t flags;
         uint32_t samples = length / 4;
         spin_lock_irqsave(&s_lock, flags);
@@ -844,11 +843,7 @@ static void audio_worker(beken_thread_arg_t arg)
         uint32_t flags;
         spin_lock_irqsave(&s_lock, flags);
         uint32_t stream = s_generation;
-        bool speaker_enabled = usb_osd_enabled(USB_OSD_SPEAKER);
-        bool active = s_streaming && speaker_enabled;
-        if (!speaker_enabled) {
-            s_tail = s_head;
-        }
+        bool active = s_streaming;
         uint32_t available = s_head - s_tail;
         int16_t volume = s_volume;
         bool mute = s_mute;

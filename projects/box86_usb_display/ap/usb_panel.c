@@ -114,7 +114,7 @@ static void panel_worker(beken_thread_arg_t arg)
             last_host = frame;
         }
         uint32_t state = usb_osd_state();
-        if (!(state & USB_OSD_MENU_OPEN) && (state & (1U << USB_OSD_DISPLAY)) && last_host != NULL) {
+        if (!(state & USB_OSD_MENU_OPEN) && last_host != NULL) {
             if (presented != last_host && panel_present(last_host)) {
                 presented = last_host;
                 presented_state = UINT32_MAX;

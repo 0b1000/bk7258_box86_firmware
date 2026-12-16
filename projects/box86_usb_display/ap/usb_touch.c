@@ -121,7 +121,7 @@ static void touch_worker(beken_thread_arg_t arg)
     bool pending = false;
     bool host_pressed = false;
     for (;;) {
-        bool forward = usb_osd_enabled(USB_OSD_TOUCH) && !usb_osd_is_open();
+        bool forward = !usb_osd_is_open();
         if (!pending) {
             pending = drv_tp_read(&point) == BK_OK;
         }

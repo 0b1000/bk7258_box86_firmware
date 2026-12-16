@@ -7,6 +7,7 @@
 #include "usb_audio.h"
 #include "usb_camera.h"
 #include "usb_display.h"
+#include "usb_osd.h"
 #include "usb_panel.h"
 #include "usb_touch.h"
 
@@ -30,6 +31,12 @@ int main(void)
     ret = usb_panel_init();
     if (ret != BK_OK) {
         BK_LOGE(TAG, "Panel init failed: %d\r\n", ret);
+        return ret;
+    }
+
+    ret = usb_osd_init();
+    if (ret != BK_OK) {
+        BK_LOGE(TAG, "OSD init failed: %d\r\n", ret);
         return ret;
     }
 

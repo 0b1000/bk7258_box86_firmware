@@ -21,13 +21,27 @@ make run PORT=/dev/ttyUSB0
 
 在 Windows 的「设置 → 系统 → 声音 → 输出」中选择 **Box86 Speaker**，即可通过 Box86 内置扬声器播放。系统自带的 USB Audio 2.0 驱动支持音量和静音。固件接收 48 kHz、16 位立体声 PCM 并混成单声道，驱动板载 DAC 和 GPIO_5 功放。
 
-在 Windows 的「设置 → 系统 → 声音 → 输入」中选择 **Box86 Microphone**。摄像头可在相机或会议软件中选择 **Box86 Camera**。麦克风在 USB 上提供 48 kHz、16 位单声道 PCM，摄像头提供 640×480、15 FPS 的 MJPEG。主机打开对应输入时，固件启动采集。
+在 Windows 的「设置 → 系统 → 声音 → 输入」中选择 **Box86 Microphone**。摄像头可在相机或会议软件中选择 **Box86 Camera**。麦克风在 USB 上提供 48 kHz、16 位单声道 PCM，摄像头提供 640×480、15 FPS 的 MJPEG。先在本机「隐私模式」中开启相应设备，主机打开输入时固件才采集。
 
-## 本机 OSD
+摄像头关闭时，仍可在电脑上打开 **Box86 Camera**，画面会显示「隐私模式 · 摄像头已关闭」。开启后，同一个预览会切换到实时画面。
 
-四指同时按住屏幕左上、右上、左下和右下，每个触发区占屏宽和屏高的 30%。看到菜单后松手，再点按开关或拖动滑条。菜单可以分别控制副屏画面、主机触摸、扬声器、麦克风和摄像头。点 **DONE** 返回。
+## 隐私模式
 
-亮度范围为 10–100%，音量范围为 0–100%。OSD 与 Windows 的 **Box86 Speaker** 音量和静音状态双向同步。关闭副屏画面或主机触摸后，仍可用四角手势打开菜单。亮度和开关设定在本次开机期间有效。
+四指同时按住屏幕左上、右上、左下和右下，每个触发区占屏宽和屏高的 30%。看到菜单后松手，再点按开关或拖动滑条。摄像头和麦克风每次开机默认关闭，可分别开启。扬声器始终启用，通过音量滑条调节。点 **完成** 返回副屏，继续使用主机触摸。
+
+亮度范围为 10–100%，音量范围为 0–100%。OSD 与 Windows 的 **Box86 Speaker** 音量和静音状态双向同步。亮度和开关设定在本次开机期间有效。
+
+在 115200 波特率的板载串口中，也可用以下命令控制同一组设置。开关接受 `on` 和 `off`。
+
+```text
+ap_cmd privacy status
+ap_cmd privacy menu on
+ap_cmd privacy camera on
+ap_cmd privacy mic off
+ap_cmd privacy brightness 45
+ap_cmd privacy volume 30
+ap_cmd privacy menu off
+```
 
 Linux 上可以用 `lsusb -d 303a:2986` 检查枚举。使用上游 xfz1986 DRM 模块时，确认其 USB 驱动绑定到显示接口 0，触摸交给 HID 驱动，音频交给 `snd-usb-audio`。[Linux 显示驱动源码](https://github.com/chuanjinpang/win10_idd_xfz1986_usb_graphic_driver_display/tree/main/linux_xfz1986_usb_graphic_driver)
 

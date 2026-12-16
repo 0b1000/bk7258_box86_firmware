@@ -6,16 +6,14 @@
 #include <driver/tp_types.h>
 
 enum usb_osd_feature {
-    USB_OSD_DISPLAY,
-    USB_OSD_TOUCH,
-    USB_OSD_SPEAKER,
-    USB_OSD_MICROPHONE,
     USB_OSD_CAMERA,
+    USB_OSD_MICROPHONE,
     USB_OSD_FEATURE_COUNT,
 };
 
 #define USB_OSD_MENU_OPEN (1U << USB_OSD_FEATURE_COUNT)
 
+bk_err_t usb_osd_init(void);
 bool usb_osd_enabled(enum usb_osd_feature feature);
 bool usb_osd_is_open(void);
 uint32_t usb_osd_state(void);
