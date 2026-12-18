@@ -1,0 +1,513 @@
+#include "box86_touch.h"
+#include <driver/tp.h>
+#include <driver/gpio_types.h>
+#include <driver/i2c_types.h>
+
+#include <string.h>
+#include <common/bk_include.h>
+#include <os/os.h>
+#include <driver/drv_tp.h>
+#include <os/mem.h>
+#include <driver/gpio.h>
+#include <driver/gpio_types.h>
+#include <driver/i2c.h>
+#include <driver/int.h>
+#include "gpio_driver.h"
+
+#define TAG "tp_chsc5xxx"
+
+#define LOGE(...) BK_LOGE(TAG, ##__VA_ARGS__)
+#define LOGW(...) BK_LOGW(TAG, ##__VA_ARGS__)
+#define LOGI(...) BK_LOGI(TAG, ##__VA_ARGS__)
+#define LOGD(...) BK_LOGD(TAG, ##__VA_ARGS__)
+#define LOGV(...) BK_LOGV(TAG, ##__VA_ARGS__)
+
+#define BSP_TP_CHSC5XXX_I2C_ID      I2C_ID_1
+#define BSP_TP_CHSC5XXX_INT_GPIO    GPIO_8
+#define BSP_TP_CHSC5XXX_RST_GPIO    GPIO_9
+#define BSP_TP_ID_CHSC5XXX          ((tp_sensor_id_t)0x5C)
+
+/* I2C address: 7-bit 0x2E (8-bit write 0x5C, 8-bit read 0x5D) */
+#define CHSC5XXX_I2C_ADDR            (0x2E)
+#define CHSC5XXX_I2C_TIMEOUT_MS      (40U)
+
+/* Touch point definitions */
+#define CHSC5XXX_MAX_TOUCH_NUM       (10U)
+#define CHSC5XXX_TRACKED_POINTS      BOX86_TOUCH_MAX_CONTACTS
+#define CHSC5XXX_HEADER_SIZE         (2U)
+#define CHSC5XXX_POINT_INFO_SIZE     (5U)
+#define CHSC5XXX_ALIGN_4(len)        (((len) + 3U) & ~3U)
+#define CHSC5XXX_MAX_READ_SIZE       CHSC5XXX_ALIGN_4(CHSC5XXX_HEADER_SIZE + CHSC5XXX_MAX_TOUCH_NUM * CHSC5XXX_POINT_INFO_SIZE)
+
+/* Config block definitions at 0x20000080 (16 bytes, 4-byte aligned) */
+#define CHSC5XXX_CFG_BLOCK_SIZE      (16U)
+#define CHSC5XXX_CFG_OFF_IC_TYPE     (0U)
+#define CHSC5XXX_CFG_OFF_VER         (1U)
+#define CHSC5XXX_CFG_OFF_PROJ_ID_L   (2U)
+#define CHSC5XXX_CFG_OFF_PROJ_ID_H   (3U)
+#define CHSC5XXX_CFG_OFF_VENDOR_ID   (4U)
+#define CHSC5XXX_CFG_OFF_LCD_X_L     (6U)
+#define CHSC5XXX_CFG_OFF_LCD_X_H     (7U)
+#define CHSC5XXX_CFG_OFF_LCD_Y_L     (8U)
+#define CHSC5XXX_CFG_OFF_LCD_Y_H     (9U)
+#define CHSC5XXX_CFG_OFF_FINGER_NUM  (14U)
+
+/* Touch point payload offsets */
+#define CHSC5XXX_PT_OFF_X_L          (0U)
+#define CHSC5XXX_PT_OFF_Y_L          (1U)
+#define CHSC5XXX_PT_OFF_WIDTH        (2U)
+#define CHSC5XXX_PT_OFF_XY_H         (3U)
+#define CHSC5XXX_PT_OFF_FLAG_ID      (4U)
+
+/* 32-bit register / RAM addresses (big-endian on wire) */
+#define CHSC5XXX_TOUCH_DATA_ADDR     (0x2000002CUL)
+#define CHSC5XXX_IC_TYPE_ADDR        (0x20000080UL)
+
+/* Event types at 0x2000002C */
+#define CHSC5XXX_EVENT_NORMAL        (0xFFU)
+
+/* Touch point event flags (BIT[7:4] of byte +4) & invalid ID */
+#define CHSC5XXX_TOUCH_DOWN          (0x00U)
+#define CHSC5XXX_TOUCH_UP            (0x04U)
+#define CHSC5XXX_TOUCH_CONTACT       (0x08U)
+#define CHSC5XXX_TOUCH_ID_NONE       (0x0FU)
+
+/* Supported IC type IDs at 0x20000080 */
+#define CHSC5XXX_IC_CHSC5472         (0x00U)
+#define CHSC5XXX_IC_CHSC5448         (0x01U)
+#define CHSC5XXX_IC_CHSC5448A        (0x02U)
+#define CHSC5XXX_IC_CHSC5460         (0x03U)
+#define CHSC5XXX_IC_CHSC5468         (0x04U)
+#define CHSC5XXX_IC_CHSC5432         (0x05U)
+#define CHSC5XXX_IC_CHSC5816         (0x10U)
+#define CHSC5XXX_IC_CHSC1716         (0x11U)
+
+/* Task parameters */
+#define TP_THREAD_PRIORITY           (4)
+#define TP_THREAD_STACK_SIZE         (2048)
+#define TP_DEFAULT_POLL_INTERVAL_MS  (20U)
+
+static beken_semaphore_t s_tp_sema = NULL;
+static beken_thread_t s_tp_thread = NULL;
+static volatile bool s_tp_running = false;
+static volatile bool s_tp_task_alive = false;
+
+static tp_device_t s_tp_device = {0};
+static box86_touch_callback_t s_submit;
+static tp_mirror_type_t s_tp_mirror = TP_MIRROR_NONE;
+
+static uint8_t s_read_buff[CHSC5XXX_MAX_READ_SIZE];
+
+static bk_err_t chsc5xxx_i2c_read_uint32(uint8_t dev_addr, uint32_t reg, uint8_t *buff, uint16_t len)
+{
+	if ((buff == NULL) || (len == 0U)) {
+		return BK_ERR_PARAM;
+	}
+
+	uint8_t addr_buf[4] = {
+		(uint8_t)((reg >> 24) & 0xFFU),
+		(uint8_t)((reg >> 16) & 0xFFU),
+		(uint8_t)((reg >> 8) & 0xFFU),
+		(uint8_t)(reg & 0xFFU),
+	};
+
+	bk_err_t ret = bk_i2c_master_write(BSP_TP_CHSC5XXX_I2C_ID, dev_addr,
+	                                   addr_buf, sizeof(addr_buf),
+	                                   CHSC5XXX_I2C_TIMEOUT_MS);
+	if (ret == BK_OK) {
+		ret = bk_i2c_master_read(BSP_TP_CHSC5XXX_I2C_ID, dev_addr,
+		                         buff, len, CHSC5XXX_I2C_TIMEOUT_MS);
+	}
+	return ret;
+}
+
+static bool chsc5xxx_is_valid_ic_type(uint8_t ic_type)
+{
+	switch (ic_type) {
+	case CHSC5XXX_IC_CHSC5472:
+	case CHSC5XXX_IC_CHSC5448:
+	case CHSC5XXX_IC_CHSC5448A:
+	case CHSC5XXX_IC_CHSC5460:
+	case CHSC5XXX_IC_CHSC5468:
+	case CHSC5XXX_IC_CHSC5432:
+	case CHSC5XXX_IC_CHSC5816:
+	case CHSC5XXX_IC_CHSC1716:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool chsc5xxx_read_chip_info(uint8_t *info, size_t len)
+{
+	bk_err_t ret = chsc5xxx_i2c_read_uint32(CHSC5XXX_I2C_ADDR, CHSC5XXX_IC_TYPE_ADDR,
+	                                        info, (uint16_t)len);
+	if (ret != BK_OK) {
+		LOGE("%s: read chip info fail (ret=%d)\r\n", __func__, ret);
+		return false;
+	}
+
+	uint8_t ic_type = info[CHSC5XXX_CFG_OFF_IC_TYPE];
+	uint8_t finger  = info[CHSC5XXX_CFG_OFF_FINGER_NUM];
+
+	if (!chsc5xxx_is_valid_ic_type(ic_type)) {
+		LOGW("%s: invalid ic_type=0x%02X\r\n", __func__, ic_type);
+		return false;
+	}
+
+	if ((finger == 0U) || (finger > CHSC5XXX_MAX_TOUCH_NUM)) {
+		LOGW("%s: invalid finger=%u (ic_type=0x%02X)\r\n", __func__, finger, ic_type);
+		return false;
+	}
+
+	return true;
+}
+
+static void chsc5xxx_parse_points(const uint8_t *raw_buf, tp_data_t *out_data, uint8_t touch_num)
+{
+	uint32_t now = rtos_get_time();
+
+	for (uint8_t i = 0; i < touch_num; i++) {
+		const uint8_t *pt = &raw_buf[CHSC5XXX_HEADER_SIZE + i * CHSC5XXX_POINT_INFO_SIZE];
+		uint8_t flag_id    = pt[CHSC5XXX_PT_OFF_FLAG_ID];
+		uint8_t event_flag = (flag_id >> 4) & 0x0FU;
+		uint8_t track_id   = flag_id & 0x0FU;
+
+		if (track_id == CHSC5XXX_TOUCH_ID_NONE) {
+			os_memset(&out_data[i], 0x00, sizeof(tp_data_t));
+			out_data[i].event = TP_EVENT_TYPE_NONE;
+			continue;
+		}
+
+		uint16_t input_x = ((uint16_t)(pt[CHSC5XXX_PT_OFF_XY_H] & 0x0FU) << 8) | (uint16_t)pt[CHSC5XXX_PT_OFF_X_L];
+		uint16_t input_y = ((uint16_t)(pt[CHSC5XXX_PT_OFF_XY_H] & 0xF0U) << 4) | (uint16_t)pt[CHSC5XXX_PT_OFF_Y_L];
+
+		if (event_flag == CHSC5XXX_TOUCH_DOWN) {
+			out_data[i].event = TP_EVENT_TYPE_DOWN;
+		} else if (event_flag == CHSC5XXX_TOUCH_UP) {
+			out_data[i].event = TP_EVENT_TYPE_UP;
+		} else if (event_flag == CHSC5XXX_TOUCH_CONTACT) {
+			out_data[i].event = TP_EVENT_TYPE_MOVE;
+		} else {
+			out_data[i].event = TP_EVENT_TYPE_NONE;
+		}
+
+		out_data[i].timestamp    = now;
+		out_data[i].width        = pt[CHSC5XXX_PT_OFF_WIDTH];
+		out_data[i].x_coordinate = input_x;
+		out_data[i].y_coordinate = input_y;
+		out_data[i].track_id     = track_id;
+	}
+}
+
+static bk_err_t chsc5xxx_read_tp_info(uint8_t max_num, tp_data_t *pt_out)
+{
+	if ((pt_out == NULL) || (max_num == 0U)) {
+		return BK_ERR_PARAM;
+	}
+
+	uint8_t points_to_read = (max_num > CHSC5XXX_MAX_TOUCH_NUM) ? CHSC5XXX_MAX_TOUCH_NUM : max_num;
+	uint16_t raw_len = (uint16_t)(CHSC5XXX_HEADER_SIZE + points_to_read * CHSC5XXX_POINT_INFO_SIZE);
+	uint16_t read_len = (uint16_t)CHSC5XXX_ALIGN_4(raw_len);
+	if (read_len > sizeof(s_read_buff)) {
+		return BK_ERR_PARAM;
+	}
+
+	os_memset(s_read_buff, 0x00, read_len);
+	bk_err_t ret = chsc5xxx_i2c_read_uint32(CHSC5XXX_I2C_ADDR, CHSC5XXX_TOUCH_DATA_ADDR,
+	                                        s_read_buff, read_len);
+	if (ret != BK_OK) {
+		return ret;
+	}
+
+	os_memset(pt_out, 0x00, max_num * sizeof(tp_data_t));
+
+	if (s_read_buff[0] == CHSC5XXX_EVENT_NORMAL) {
+		uint8_t finger_num = s_read_buff[1] & 0x0FU;
+		chsc5xxx_parse_points(s_read_buff, pt_out, MIN(finger_num, points_to_read));
+	}
+	return BK_OK;
+}
+
+static bool tp_handle_points(const tp_data_t *points, uint16_t width, uint16_t height)
+{
+	box86_touch_point_t active[BOX86_TOUCH_MAX_CONTACTS];
+	size_t count = 0;
+	for (size_t i = 0; i < CHSC5XXX_TRACKED_POINTS; ++i) {
+		const tp_data_t *point = &points[i];
+		if (point->event != TP_EVENT_TYPE_DOWN && point->event != TP_EVENT_TYPE_MOVE) {
+			continue;
+		}
+		uint16_t x = MIN(point->x_coordinate, width - 1U);
+		uint16_t y = MIN(point->y_coordinate, height - 1U);
+		if (s_tp_mirror == TP_MIRROR_X_COORD || s_tp_mirror == TP_MIRROR_X_Y_COORD) {
+			x = width - x - 1U;
+		}
+		if (s_tp_mirror == TP_MIRROR_Y_COORD || s_tp_mirror == TP_MIRROR_X_Y_COORD) {
+			y = height - y - 1U;
+		}
+		active[count++] = (box86_touch_point_t){.x = x, .y = y, .id = point->track_id};
+	}
+	s_submit(active, count);
+	return count != 0;
+}
+
+static bool tp_is_int_active(void)
+{
+	int level = bk_gpio_get_input(BSP_TP_CHSC5XXX_INT_GPIO);
+
+	if ((s_tp_device.int_type == TP_INT_TYPE_RISING_EDGE) ||
+	    (s_tp_device.int_type == TP_INT_TYPE_HIGH_LEVEL)) {
+		return (level != 0);
+	}
+
+	return (level == 0);
+}
+
+static void tp_int_gpio_isr(gpio_id_t id)
+{
+	(void)id;
+	if (s_tp_running && (s_tp_sema != NULL)) {
+		bk_gpio_disable_interrupt(BSP_TP_CHSC5XXX_INT_GPIO);
+		rtos_set_semaphore(&s_tp_sema);
+	}
+}
+
+static bk_err_t tp_gpio_reset_init(void)
+{
+	gpio_config_t mode = {0};
+
+	/* Hold INT high while asserting active-low reset */
+	BK_LOG_ON_ERR(gpio_dev_unmap(BSP_TP_CHSC5XXX_INT_GPIO));
+	mode.io_mode = GPIO_OUTPUT_ENABLE;
+	mode.pull_mode = GPIO_PULL_DISABLE;
+	BK_LOG_ON_ERR(bk_gpio_set_config(BSP_TP_CHSC5XXX_INT_GPIO, &mode));
+	BK_LOG_ON_ERR(bk_gpio_set_output_high(BSP_TP_CHSC5XXX_INT_GPIO));
+
+	BK_LOG_ON_ERR(gpio_dev_unmap(BSP_TP_CHSC5XXX_RST_GPIO));
+	mode.io_mode = GPIO_OUTPUT_ENABLE;
+	mode.pull_mode = GPIO_PULL_DISABLE;
+	BK_LOG_ON_ERR(bk_gpio_set_config(BSP_TP_CHSC5XXX_RST_GPIO, &mode));
+	BK_LOG_ON_ERR(bk_gpio_set_output_low(BSP_TP_CHSC5XXX_RST_GPIO));
+	rtos_delay_milliseconds(5);
+	BK_LOG_ON_ERR(bk_gpio_set_output_high(BSP_TP_CHSC5XXX_RST_GPIO));
+
+	return BK_OK;
+}
+
+static bk_err_t tp_i2c_init(void)
+{
+	i2c_config_t i2c_config = {
+		.baud_rate = I2C_BAUD_RATE_100KHZ,
+		.addr_mode = I2C_ADDR_MODE_7BIT,
+	};
+
+	bk_err_t ret = bk_i2c_init(BSP_TP_CHSC5XXX_I2C_ID, &i2c_config);
+	if (ret != BK_OK) {
+		LOGE("%s: I2C%d init fail (ret=%d)\r\n", __func__, BSP_TP_CHSC5XXX_I2C_ID, ret);
+	}
+	return ret;
+}
+
+static bk_err_t tp_int_init(tp_int_type_t int_type_cfg)
+{
+	gpio_config_t mode = {0};
+	gpio_int_type_t int_type = GPIO_INT_TYPE_FALLING_EDGE;
+
+	BK_LOG_ON_ERR(gpio_dev_unmap(BSP_TP_CHSC5XXX_INT_GPIO));
+	mode.io_mode = GPIO_INPUT_ENABLE;
+	if ((int_type_cfg == TP_INT_TYPE_FALLING_EDGE) || (int_type_cfg == TP_INT_TYPE_LOW_LEVEL)) {
+		mode.pull_mode = GPIO_PULL_UP_EN;
+	} else {
+		mode.pull_mode = GPIO_PULL_DISABLE;
+	}
+	BK_LOG_ON_ERR(bk_gpio_set_config(BSP_TP_CHSC5XXX_INT_GPIO, &mode));
+
+	switch (int_type_cfg) {
+	case TP_INT_TYPE_RISING_EDGE:
+		int_type = GPIO_INT_TYPE_RISING_EDGE;
+		break;
+	case TP_INT_TYPE_LOW_LEVEL:
+		int_type = GPIO_INT_TYPE_LOW_LEVEL;
+		break;
+	case TP_INT_TYPE_HIGH_LEVEL:
+		int_type = GPIO_INT_TYPE_HIGH_LEVEL;
+		break;
+	case TP_INT_TYPE_FALLING_EDGE:
+	default:
+		int_type = GPIO_INT_TYPE_FALLING_EDGE;
+		break;
+	}
+
+	BK_LOG_ON_ERR(bk_gpio_register_isr(BSP_TP_CHSC5XXX_INT_GPIO, tp_int_gpio_isr));
+	BK_LOG_ON_ERR(bk_gpio_set_interrupt_type(BSP_TP_CHSC5XXX_INT_GPIO, int_type));
+	BK_LOG_ON_ERR(bk_gpio_enable_interrupt(BSP_TP_CHSC5XXX_INT_GPIO));
+
+	return BK_OK;
+}
+
+static void tp_process_task(beken_thread_arg_t arg)
+{
+	(void)arg;
+	tp_data_t tp_data[CHSC5XXX_TRACKED_POINTS];
+	bool touch_active = false;
+	uint16_t width = s_tp_device.ppi >> 16;
+	uint16_t height = s_tp_device.ppi;
+
+	s_tp_task_alive = true;
+
+	while (s_tp_running) {
+		uint32_t wait_ms = BEKEN_NEVER_TIMEOUT;
+		if (s_tp_running && (touch_active || tp_is_int_active())) {
+			wait_ms = (s_tp_device.refresh_rate > 0U) ? s_tp_device.refresh_rate : TP_DEFAULT_POLL_INTERVAL_MS;
+		}
+
+		int ret = rtos_get_semaphore(&s_tp_sema, wait_ms);
+		if (!s_tp_running) {
+			break;
+		}
+		if ((ret != kNoErr) && (ret != kTimeoutErr)) {
+			LOGE("%s: get sema fail (ret=%d)\r\n", __func__, ret);
+			continue;
+		}
+
+		bk_err_t read_ret = chsc5xxx_read_tp_info(CHSC5XXX_TRACKED_POINTS, tp_data);
+		if (read_ret != BK_OK) {
+			if (read_ret != BK_ERR_I2C_ID_NOT_INIT) {
+				LOGE("%s: read tp info fail (ret=%d)\r\n", __func__, read_ret);
+			}
+			memset(tp_data, 0, sizeof(tp_data));
+		}
+		touch_active = tp_handle_points(tp_data, width, height);
+
+		if (s_tp_running) {
+			BK_LOG_ON_ERR(bk_gpio_enable_interrupt(BSP_TP_CHSC5XXX_INT_GPIO));
+		}
+	}
+
+	s_tp_task_alive = false;
+	s_tp_thread = NULL;
+	rtos_delete_thread(NULL);
+}
+
+int box86_touch_open(unsigned width, unsigned height, box86_touch_callback_t callback)
+{
+	if (!width || !height || width > UINT16_MAX || height > UINT16_MAX || !callback) {
+		return kGeneralErr;
+	}
+	if (s_tp_running) {
+		LOGW("%s: already opened\r\n", __func__);
+		return kNoErr;
+	}
+
+	s_submit = callback;
+	s_tp_mirror = TP_MIRROR_NONE;
+	os_memset(&s_tp_device, 0x00, sizeof(s_tp_device));
+
+	tp_gpio_reset_init();
+	if (tp_i2c_init() != BK_OK) {
+		goto err_exit;
+	}
+
+	/* Wait for CHSC5xxx reset recovery */
+	rtos_delay_milliseconds(100);
+
+	uint8_t info[CHSC5XXX_CFG_BLOCK_SIZE] = {0};
+	if (!chsc5xxx_read_chip_info(info, sizeof(info))) {
+		LOGE("%s: chsc5xxx probe failed\r\n", __func__);
+		goto err_exit;
+	}
+
+	uint8_t ic_type   = info[CHSC5XXX_CFG_OFF_IC_TYPE];
+	uint8_t cfg_ver   = info[CHSC5XXX_CFG_OFF_VER];
+	uint16_t proj_id  = ((uint16_t)info[CHSC5XXX_CFG_OFF_PROJ_ID_H] << 8) | info[CHSC5XXX_CFG_OFF_PROJ_ID_L];
+	uint8_t vendor_id = info[CHSC5XXX_CFG_OFF_VENDOR_ID];
+	uint16_t lcd_x    = ((uint16_t)info[CHSC5XXX_CFG_OFF_LCD_X_H] << 8) | info[CHSC5XXX_CFG_OFF_LCD_X_L];
+	uint16_t lcd_y    = ((uint16_t)info[CHSC5XXX_CFG_OFF_LCD_Y_H] << 8) | info[CHSC5XXX_CFG_OFF_LCD_Y_L];
+	uint8_t finger    = info[CHSC5XXX_CFG_OFF_FINGER_NUM];
+
+	LOGI("%s: ic=0x%02X, cfg_ver=0x%02X, proj_id=0x%04X, vendor=0x%02X, lcd=%ux%u, finger=%u\r\n",
+	     __func__, ic_type, cfg_ver, proj_id, vendor_id, lcd_x, lcd_y, finger);
+
+	if ((lcd_x != (uint16_t)width) || (lcd_y != (uint16_t)height)) {
+		LOGW("%s: firmware lcd=%ux%u differs from config=%dx%d\r\n",
+		     __func__, lcd_x, lcd_y, width, height);
+	}
+
+	if (rtos_init_semaphore_ex(&s_tp_sema, 1, 0) != kNoErr) {
+		LOGE("%s: init sema fail\r\n", __func__);
+		goto err_exit;
+	}
+
+	s_tp_device.name = "chsc5xxx";
+	s_tp_device.id = BSP_TP_ID_CHSC5XXX;
+	s_tp_device.ppi = ((uint32_t)width << 16) | (uint32_t)height;
+	s_tp_device.int_type = TP_INT_TYPE_FALLING_EDGE;
+	s_tp_device.refresh_rate = TP_DEFAULT_POLL_INTERVAL_MS;
+	s_tp_device.tp_num = CHSC5XXX_TRACKED_POINTS;
+
+	s_tp_running = true;
+	if (tp_int_init(s_tp_device.int_type) != BK_OK) {
+		LOGE("%s: int init fail\r\n", __func__);
+		s_tp_running = false;
+		goto err_exit;
+	}
+
+	if (rtos_create_thread(&s_tp_thread, TP_THREAD_PRIORITY, "tp",
+	                       (beken_thread_function_t)tp_process_task,
+	                       TP_THREAD_STACK_SIZE, (beken_thread_arg_t)0) != kNoErr) {
+		LOGE("%s: create thread fail\r\n", __func__);
+		s_tp_running = false;
+		bk_gpio_disable_interrupt(BSP_TP_CHSC5XXX_INT_GPIO);
+		goto err_exit;
+	}
+
+	LOGI("chsc5xxx ready (I2C%d, INT=GPIO_%d, RST=GPIO_%d)\r\n",
+	     BSP_TP_CHSC5XXX_I2C_ID, BSP_TP_CHSC5XXX_INT_GPIO, BSP_TP_CHSC5XXX_RST_GPIO);
+	return kNoErr;
+
+err_exit:
+	bk_gpio_disable_interrupt(BSP_TP_CHSC5XXX_INT_GPIO);
+	bk_gpio_register_isr(BSP_TP_CHSC5XXX_INT_GPIO, NULL);
+	bk_i2c_deinit(BSP_TP_CHSC5XXX_I2C_ID);
+	s_submit = NULL;
+	os_memset(&s_tp_device, 0x00, sizeof(s_tp_device));
+	if (s_tp_sema != NULL) {
+		rtos_deinit_semaphore(&s_tp_sema);
+		s_tp_sema = NULL;
+	}
+	return kGeneralErr;
+}
+
+void box86_touch_close(void)
+{
+	if (!s_tp_running) {
+		return;
+	}
+	s_tp_running = false;
+	bk_gpio_disable_interrupt(BSP_TP_CHSC5XXX_INT_GPIO);
+	bk_gpio_register_isr(BSP_TP_CHSC5XXX_INT_GPIO, NULL);
+
+	if (s_tp_sema != NULL) {
+		rtos_set_semaphore(&s_tp_sema);
+	}
+
+	for (uint32_t wait = 0; s_tp_task_alive && (wait < 200U); wait += 10U) {
+		rtos_delay_milliseconds(10);
+	}
+
+	if (s_tp_thread != NULL) {
+		rtos_delete_thread(&s_tp_thread);
+		s_tp_thread = NULL;
+	}
+
+	if (s_tp_sema != NULL) {
+		rtos_deinit_semaphore(&s_tp_sema);
+		s_tp_sema = NULL;
+	}
+
+	bk_i2c_deinit(BSP_TP_CHSC5XXX_I2C_ID);
+	os_memset(&s_tp_device, 0x00, sizeof(s_tp_device));
+	s_submit(NULL, 0);
+	s_submit = NULL;
+}

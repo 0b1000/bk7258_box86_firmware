@@ -1,0 +1,15 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BOX86_INPUT_WIDTH 480
+#define BOX86_INPUT_HEIGHT 480
+#define BOX86_INPUT_OVERLAY_Y 340
+
+int box86_input_init(void);
+uint32_t box86_input_read(void);
+void box86_input_set_game_mode(bool playing);
+void box86_input_set_overlay_visible(bool visible);
+bool box86_input_overlay_visible(void);
+void box86_input_draw_overlay(uint16_t *buffer, unsigned stride);

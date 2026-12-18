@@ -1,0 +1,13 @@
+#pragma once
+
+#define RG_TARGET_NAME "BOX86"
+#define RG_SCREEN_DRIVER 86
+#define RG_SCREEN_WIDTH 480
+#define RG_SCREEN_HEIGHT 480
+#define RG_SCREEN_VISIBLE_AREA { .bottom = 140 }
+#define RG_SCREEN_PARTIAL_UPDATES 0
+#define RG_UPDATER_ENABLE 0
+#define RG_RECOVERY_BTN 0
+#define RG_STORAGE_ROOT "/sd"
+#define RG_TICK_RATE 1000
+#define RG_LOG_COLORS 0

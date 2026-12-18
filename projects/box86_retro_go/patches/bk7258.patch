@@ -1,0 +1,1038 @@
+diff --git a/components/retro-go/config.h b/components/retro-go/config.h
+index ad3b70d..32d5e0a 100644
+--- a/components/retro-go/config.h
++++ b/components/retro-go/config.h
+@@ -1,4 +1,6 @@
+-#if defined(RG_TARGET_BRUTZELBOY)
++#if defined(RG_TARGET_BOX86)
++#include "box86_config.h"
++#elif defined(RG_TARGET_BRUTZELBOY)
+ #include "targets/brutzelboy/config.h"
+ #elif defined(RG_TARGET_ODROID_GO)
+ #include "targets/odroid-go/config.h"
+diff --git a/components/retro-go/rg_audio.c b/components/retro-go/rg_audio.c
+index 6c7941b..8b10bff 100644
+--- a/components/retro-go/rg_audio.c
++++ b/components/retro-go/rg_audio.c
+@@ -5,6 +5,7 @@
+ #include <string.h>
+ 
+ extern const rg_audio_driver_t rg_audio_driver_dummy;
++extern const rg_audio_driver_t rg_audio_driver_box86;
+ extern const rg_audio_driver_t rg_audio_driver_buzzer;
+ extern const rg_audio_driver_t rg_audio_driver_i2s;
+ extern const rg_audio_driver_t rg_audio_driver_sdl2;
+@@ -15,6 +16,9 @@ extern const rg_audio_driver_t rg_audio_driver_sdl2;
+ 
+ static const rg_audio_sink_t sinks[] = {
+     {&rg_audio_driver_dummy,  0, "Dummy"  },
++#ifdef RG_TARGET_BOX86
++    {&rg_audio_driver_box86, 0, "Speaker"},
++#endif
+ #if RG_AUDIO_USE_INT_DAC
+     {&rg_audio_driver_i2s,    0, "Speaker"},
+ #endif
+diff --git a/components/retro-go/rg_display.c b/components/retro-go/rg_display.c
+index d1b6eac..a5d19e7 100644
+--- a/components/retro-go/rg_display.c
++++ b/components/retro-go/rg_display.c
+@@ -38,12 +38,19 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length);
+ 
+ #if RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1 /* ILI9341/ST7789 */
+ #include "drivers/display/ili9341.h"
++#elif RG_SCREEN_DRIVER == 86
++#include "box86_display_driver.h"
+ #elif RG_SCREEN_DRIVER == 99
+ #include "drivers/display/sdl2.h"
+ #else
+ #include "drivers/display/dummy.h"
+ #endif
+ 
++#ifndef RG_TARGET_BOX86
++#define lcd_begin() ((void)0)
++#define lcd_end() ((void)0)
++#endif
++
+ static int draw_on_screen_display(int region_start, int region_end)
+ {
+     static unsigned int area_dirty = 0;
+@@ -352,6 +359,7 @@ static void display_task(void *arg)
+         if (msg.type == RG_TASK_MSG_STOP)
+             break;
+ 
++        lcd_begin();
+         if (display.changed)
+         {
+             update_viewport_scaling();
+@@ -371,6 +379,7 @@ static void display_task(void *arg)
+         rg_task_receive(&msg);
+ 
+         lcd_sync();
++        lcd_end();
+     }
+ }
+ 
+@@ -528,7 +537,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+     height = RG_MIN(height, display.screen.height - top);
+ 
+     // This can happen when left or top is out of bound
+-    if (width < 0 || height < 0)
++    if (width <= 0 || height <= 0)
+         return;
+ 
+     // This will work for now because we rarely draw from different threads (so all we need is ensure
+@@ -537,6 +546,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+     if (!(flags & RG_DISPLAY_WRITE_NOSYNC))
+         rg_display_sync(true);
+ 
++    lcd_begin();
+     // This isn't really necessary but it makes sense to invalidate
+     // the lines we're about to overwrite...
+     for (size_t y = 0; y < height; ++y)
+@@ -570,6 +580,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+     }
+ 
+     lcd_sync();
++    lcd_end();
+ }
+ 
+ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t color_le)
+@@ -578,6 +589,7 @@ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t co
+     int pixels_remaining = width * height;
+     if (pixels_remaining > 0)
+     {
++        lcd_begin();
+         lcd_set_window(left + display.screen.margins.left, top + display.screen.margins.top, width, height);
+         while (pixels_remaining > 0)
+         {
+@@ -588,12 +600,22 @@ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t co
+             lcd_send_buffer(buffer, pixels);
+             pixels_remaining -= pixels;
+         }
++        lcd_end();
+     }
+ }
+ 
+ void rg_display_clear_except(int left, int top, int width, int height, uint16_t color_le)
+ {
+     // Clear everything except the specified area
++#ifdef RG_TARGET_BOX86
++    lcd_begin();
++    rg_display_clear_rect(0, 0, display.screen.width, top, color_le);
++    rg_display_clear_rect(0, top, left, height, color_le);
++    rg_display_clear_rect(left + width, top, display.screen.width - left - width, height, color_le);
++    rg_display_clear_rect(0, top + height, display.screen.width, display.screen.height - top - height, color_le);
++    lcd_end();
++    return;
++#endif
+     // FIXME: Do not ignore left/top...
+     int left_offset = -display.screen.margins.left;
+     int top_offset = -display.screen.margins.top;
+@@ -607,14 +629,24 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
+ 
+ void rg_display_clear(uint16_t color_le)
+ {
++    lcd_begin();
+     // We ignore margins here, we want to fill the entire screen
+     rg_display_clear_rect(-display.screen.margins.left, -display.screen.margins.top, display.screen.real_width,
+                           display.screen.real_height, color_le);
++#ifdef RG_TARGET_BOX86
++    lcd_sync();
++#endif
++    lcd_end();
+ }
+ 
+ void rg_display_deinit(void)
+ {
+     rg_task_send(display_task_queue, &(rg_task_msg_t){.type = RG_TASK_MSG_STOP});
++#ifdef RG_TARGET_BOX86
++    // STOP stays in the display queue until the display task accepts it.
++    while (rg_task_find("rg_display"))
++        rg_task_delay(1);
++#endif
+     // lcd_set_backlight(0);
+     lcd_deinit();
+     RG_LOGI("Display terminated.\n");
+@@ -627,7 +659,7 @@ void rg_display_init(void)
+     config = (rg_display_config_t){
+         .backlight = rg_settings_get_number(NS_GLOBAL, SETTING_BACKLIGHT, 80),
+         .scaling = rg_settings_get_number(NS_APP, SETTING_SCALING, RG_DISPLAY_SCALING_FIT),
+-        .filter = rg_settings_get_number(NS_APP, SETTING_FILTER, RG_DISPLAY_FILTER_BOTH),
++        .filter = rg_settings_get_number(NS_APP, SETTING_FILTER, RG_DISPLAY_FILTER_OFF),
+         .rotation = rg_settings_get_number(NS_APP, SETTING_ROTATION, RG_DISPLAY_ROTATION_AUTO),
+         .border_file = rg_settings_get_string(NS_APP, SETTING_BORDER, NULL),
+         .custom_zoom = rg_settings_get_number(NS_APP, SETTING_CUSTOM_ZOOM, 1.0),
+diff --git a/components/retro-go/rg_gui.c b/components/retro-go/rg_gui.c
+index 1dec0e1..9ad123f 100644
+--- a/components/retro-go/rg_gui.c
++++ b/components/retro-go/rg_gui.c
+@@ -1,4 +1,7 @@
+ #include "rg_system.h"
++#ifdef RG_TARGET_BOX86
++#include "box86_input.h"
++#endif
+ #include "rg_gui.h"
+ 
+ #include <cJSON.h>
+@@ -863,6 +866,12 @@ rg_rect_t rg_gui_draw_message(const char *format, ...) // const rg_rect_t *rect,
+ 
+ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, int selected_index)
+ {
++#ifdef RG_TARGET_BOX86
++    bool playing = !rg_system_get_app()->isLauncher;
++    bool restore_hidden_keys = playing && !box86_input_overlay_visible();
++    if (restore_hidden_keys)
++        box86_input_set_overlay_visible(true);
++#endif
+     rg_gui_option_t *options = (rg_gui_option_t *)options_const;
+     size_t options_count = get_dialog_items_count(options_const);
+ 
+@@ -1009,6 +1018,10 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
+     rg_display_force_redraw();
+     // free(shadow_options);
+     free(shadow_text_buffer);
++#ifdef RG_TARGET_BOX86
++    if (restore_hidden_keys)
++        box86_input_set_overlay_visible(false);
++#endif
+ 
+     if (event == RG_DIALOG_CANCEL || sel < 0)
+         return RG_DIALOG_CANCELLED;
+diff --git a/components/retro-go/rg_input.c b/components/retro-go/rg_input.c
+index b49c05e..cee9994 100644
+--- a/components/retro-go/rg_input.c
++++ b/components/retro-go/rg_input.c
+@@ -1,4 +1,7 @@
+ #include "rg_system.h"
++#ifdef RG_TARGET_BOX86
++#include "box86_input.h"
++#endif
+ #include "rg_input.h"
+ 
+ #include <stdlib.h>
+@@ -11,7 +14,7 @@
+ // This is a lazy way to silence deprecation notices on some esp-idf versions...
+ // This hardcoded value is the first thing to check if something stops working!
+ #define ADC_ATTEN_DB_11 3
+-#else
++#elif defined(RG_TARGET_SDL2)
+ #include <SDL2/SDL.h>
+ #endif
+ 
+@@ -267,6 +270,11 @@ static void input_task(void *arg)
+ 
+ void rg_input_init(void)
+ {
++#ifdef RG_TARGET_BOX86
++    if (box86_input_init() != 0)
++        RG_LOGE("BOX86 input initialization failed");
++    return;
++#endif
+     RG_ASSERT(!input_task_running, "Input already initialized!");
+ 
+ #if defined(RG_GAMEPAD_ADC_MAP)
+@@ -374,11 +382,17 @@ void rg_input_deinit(void)
+ 
+ bool rg_input_key_is_present(rg_key_t mask)
+ {
++#ifdef RG_TARGET_BOX86
++    return (mask & RG_KEY_ALL) != 0 && !(mask & RG_KEY_OPTION);
++#endif
+     return (gamepad_mapped & mask) == mask;
+ }
+ 
+ uint32_t rg_input_read_gamepad(void)
+ {
++#ifdef RG_TARGET_BOX86
++    return box86_input_read();
++#endif
+ #ifdef RG_TARGET_SDL2
+     SDL_PumpEvents();
+ #endif
+diff --git a/components/retro-go/rg_localization.c b/components/retro-go/rg_localization.c
+index ddc50f6..93c7f19 100644
+--- a/components/retro-go/rg_localization.c
++++ b/components/retro-go/rg_localization.c
+@@ -1,4 +1,25 @@
+ #include "rg_system.h"
++#ifdef RG_TARGET_BOX86
++int rg_localization_get_language_id(void)
++{
++    return RG_LANG_EN;
++}
++
++bool rg_localization_set_language_id(int language_id)
++{
++    return language_id == RG_LANG_EN;
++}
++
++const char *rg_gettext(const char *text)
++{
++    return text;
++}
++
++const char *rg_localization_get_language_name(int language_id)
++{
++    return language_id == RG_LANG_EN ? "English" : NULL;
++}
++#else
+ #include "translations.h"
+ 
+ static int rg_language = RG_LANG_EN;
+@@ -41,3 +62,5 @@ const char *rg_localization_get_language_name(int language_id)
+         return NULL;
+     return language_names[language_id];
+ }
++
++#endif
+diff --git a/components/retro-go/rg_storage.c b/components/retro-go/rg_storage.c
+index ae8dd68..24a520f 100644
+--- a/components/retro-go/rg_storage.c
++++ b/components/retro-go/rg_storage.c
+@@ -19,7 +19,10 @@
+ #include <esp_vfs_fat.h>
+ #endif
+ 
+-#if defined(_WIN32) || defined(_WIN64)
++#ifdef RG_TARGET_BOX86
++#include "box86_storage.h"
++#include <unistd.h>
++#elif defined(_WIN32) || defined(_WIN64)
+ #include <io.h>
+ #include <windows.h>
+ #define access _access
+@@ -65,6 +68,10 @@ static esp_err_t sdcard_do_transaction(int slot, sdmmc_command_t *cmdinfo)
+ 
+ void rg_storage_init(void)
+ {
++#ifdef RG_TARGET_BOX86
++    disk_mounted = box86_storage_mount();
++    return;
++#endif
+     RG_ASSERT(!disk_mounted, "Storage already initialized!");
+     int error_code = -1;
+ 
+@@ -199,6 +206,10 @@ void rg_storage_deinit(void)
+ 
+     int error_code = 0;
+ 
++#ifdef RG_TARGET_BOX86
++    box86_storage_unmount();
++#endif
++
+ #if defined(RG_STORAGE_SDSPI_HOST) || defined(RG_STORAGE_SDMMC_HOST)
+     if (card_handle != NULL)
+     {
+@@ -227,7 +238,11 @@ void rg_storage_deinit(void)
+ 
+ bool rg_storage_ready(void)
+ {
++#ifdef RG_TARGET_BOX86
++    return box86_storage_ready();
++#else
+     return disk_mounted;
++#endif
+ }
+ 
+ void rg_storage_commit(void)
+@@ -315,7 +330,12 @@ rg_stat_t rg_storage_stat(const char *path)
+ bool rg_storage_exists(const char *path)
+ {
+     CHECK_PATH(path);
++#ifdef RG_TARGET_BOX86
++    struct stat info;
++    return box86_stat(path, &info) == 0;
++#else
+     return access(path, F_OK) == 0;
++#endif
+ }
+ 
+ bool rg_storage_scandir(const char *path, rg_scandir_cb_t *callback, void *arg, uint32_t flags)
+@@ -324,7 +344,17 @@ bool rg_storage_scandir(const char *path, rg_scandir_cb_t *callback, void *arg,
+     uint32_t types = flags & (RG_SCANDIR_FILES | RG_SCANDIR_DIRS);
+     size_t path_len = strlen(path) + 1;
+     struct stat statbuf;
++#ifdef RG_TARGET_BOX86
++    const box86_dirent_t *ent;
++    typedef box86_dir_t DIR;
++#define opendir box86_opendir
++#define closedir box86_closedir
++#define readdir box86_readdir
++#define DT_REG BOX86_DT_REG
++#define DT_DIR BOX86_DT_DIR
++#else
+     struct dirent *ent;
++#endif
+ 
+     if (path_len > RG_PATH_MAX - 5)
+     {
+diff --git a/components/retro-go/rg_system.c b/components/retro-go/rg_system.c
+index 9f077a6..47561a7 100644
+--- a/components/retro-go/rg_system.c
++++ b/components/retro-go/rg_system.c
+@@ -19,6 +19,16 @@
+ #include <esp_timer.h>
+ #include <esp_sleep.h>
+ #include <driver/gpio.h>
++#elif defined(RG_TARGET_BOX86)
++#include <FreeRTOS.h>
++#include <queue.h>
++#include <task.h>
++#include <semphr.h>
++#include <components/system.h>
++#include <driver/aon_rtc.h>
++#include <os/os.h>
++#include "box86_runtime.h"
++#define pdMS_TO_TICKS(ms) BK_MS_TO_TICKS(ms)
+ #else
+ #include <SDL2/SDL.h>
+ #include <SDL2/SDL_mutex.h>
+@@ -53,7 +63,7 @@ struct rg_task_s
+     void (*func)(void *arg);
+     void *arg;
+     // bool blocked;
+-#ifdef ESP_PLATFORM
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     QueueHandle_t queue;
+     TaskHandle_t handle;
+ #else
+@@ -169,6 +179,14 @@ static void update_memory_statistics(void)
+     statistics.totalMemoryExt = heap_info.total_free_bytes + heap_info.total_allocated_bytes;
+ 
+     statistics.freeStackMain = uxTaskGetStackHighWaterMark(tasks[0].handle);
++#elif defined(RG_TARGET_BOX86)
++    statistics.freeMemoryInt = rtos_get_free_heap_size();
++    statistics.freeBlockInt = 0;
++    statistics.totalMemoryInt = rtos_get_total_heap_size();
++    statistics.freeMemoryExt = rtos_get_psram_free_heap_size();
++    statistics.freeBlockExt = 0;
++    statistics.totalMemoryExt = rtos_get_psram_total_heap_size();
++    statistics.freeStackMain = uxTaskGetStackHighWaterMark(tasks[0].handle) * sizeof(StackType_t);
+ #else
+     statistics.freeMemoryInt = statistics.freeBlockInt = statistics.totalMemoryInt = (1 << 28);
+     statistics.freeMemoryExt = statistics.freeBlockExt = statistics.totalMemoryExt = (1 << 28);
+@@ -444,6 +462,8 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
+                        // r_reason == ESP_RST_INT_WDT || r_reason == ESP_RST_WDT);
+     app.isColdBoot = r_reason != ESP_RST_SW;
+     tasks[0] = (rg_task_t){.handle = xTaskGetCurrentTaskHandle(), .name = "main"};
++#elif defined(RG_TARGET_BOX86)
++    tasks[0] = (rg_task_t){.handle = xTaskGetCurrentTaskHandle(), .name = "main"};
+ #elif defined(RG_TARGET_SDL2)
+     tasks[0] = (rg_task_t){.handle = SDL_ThreadID(), .name = "main"};
+ #endif
+@@ -470,9 +490,11 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
+     }
+ 
+     rg_settings_init(enterRecoveryMode || showCrashDialog);
++    #ifndef RG_TARGET_BOX86
+     app.configNs = rg_settings_get_string(NS_BOOT, SETTING_BOOT_NAME, app.configNs);
+     app.bootArgs = rg_settings_get_string(NS_BOOT, SETTING_BOOT_ARGS, app.bootArgs);
+     app.bootFlags = rg_settings_get_number(NS_BOOT, SETTING_BOOT_FLAGS, app.bootFlags);
++    #endif
+     rg_display_init();
+     rg_gui_init();
+ 
+@@ -541,12 +563,12 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
+ 
+ // FIXME: None of this is threadsafe. It works for now, but eventually it needs fixing...
+ 
+-#ifdef ESP_PLATFORM
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+ static void task_wrapper(void *arg)
+ {
+     rg_task_t *task = arg;
+     task->handle = xTaskGetCurrentTaskHandle();
+-    task->queue = xQueueCreate(1, sizeof(rg_task_msg_t));
++
+     (task->func)(task->arg);
+     vQueueDelete(task->queue);
+     memset(task, 0, sizeof(rg_task_t));
+@@ -582,12 +604,25 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
+     task->handle = 0;
+     strncpy(task->name, name, 15);
+ 
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     TaskHandle_t handle = NULL;
++    task->queue = xQueueCreate(1, sizeof(rg_task_msg_t));
++    if (!task->queue)
++    {
++        memset(task, 0, sizeof(*task));
++        return NULL;
++    }
++#ifdef RG_TARGET_BOX86
++    (void)affinity;
++    if (xTaskCreate(task_wrapper, name, (stackSize + sizeof(StackType_t) - 1) / sizeof(StackType_t),
++                    task, priority, &handle) == pdPASS)
++        return task;
++#else
+     if (affinity < 0)
+         affinity = tskNO_AFFINITY;
+     if (xTaskCreatePinnedToCore(task_wrapper, name, stackSize, task, priority, &handle, affinity) == pdPASS)
+         return task;
++#endif
+ #elif defined(RG_TARGET_SDL2)
+     SDL_Thread *thread = SDL_CreateThread(task_wrapper, name, task);
+     SDL_DetachThread(thread);
+@@ -595,6 +630,9 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
+         return task;
+ #endif
+ 
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
++    vQueueDelete(task->queue);
++#endif
+     RG_LOGE("Task creation failed: name='%s', fn='%p', stack=%d\n", name, taskFunc, (int)stackSize);
+     memset(task, 0, sizeof(rg_task_t));
+ 
+@@ -614,7 +652,7 @@ rg_task_t *rg_task_find(const char *name)
+ 
+ rg_task_t *rg_task_current(void)
+ {
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     TaskHandle_t handle = xTaskGetCurrentTaskHandle();
+ #elif defined(RG_TARGET_SDL2)
+     SDL_threadID handle = SDL_ThreadID();
+@@ -630,7 +668,7 @@ rg_task_t *rg_task_current(void)
+ bool rg_task_send(rg_task_t *task, const rg_task_msg_t *msg)
+ {
+     RG_ASSERT_ARG(task && msg);
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     return xQueueSend(task->queue, msg, portMAX_DELAY) == pdTRUE;
+ #elif defined(RG_TARGET_SDL2)
+     while (task->msgWaiting > 0)
+@@ -648,7 +686,7 @@ bool rg_task_peek(rg_task_msg_t *out)
+     if (!task || !out)
+         return false;
+     // task->blocked = true;
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     success = xQueuePeek(task->queue, out, portMAX_DELAY) == pdTRUE;
+ #elif defined(RG_TARGET_SDL2)
+     while (task->msgWaiting < 1)
+@@ -666,7 +704,7 @@ bool rg_task_receive(rg_task_msg_t *out)
+     if (!task || !out)
+         return false;
+     // task->blocked = true;
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     success = xQueueReceive(task->queue, out, portMAX_DELAY) == pdTRUE;
+ #elif defined(RG_TARGET_SDL2)
+     while (task->msgWaiting < 1)
+@@ -681,7 +719,7 @@ bool rg_task_receive(rg_task_msg_t *out)
+ size_t rg_task_messages_waiting(rg_task_t *task)
+ {
+     if (!task) task = rg_task_current();
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     return uxQueueMessagesWaiting(task->queue);
+ #elif defined(RG_TARGET_SDL2)
+     return task->msgWaiting;
+@@ -695,7 +733,7 @@ size_t rg_task_messages_waiting(rg_task_t *task)
+ 
+ void rg_task_delay(uint32_t ms)
+ {
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     vTaskDelay(pdMS_TO_TICKS(ms));
+ #elif defined(RG_TARGET_SDL2)
+     SDL_PumpEvents();
+@@ -705,8 +743,8 @@ void rg_task_delay(uint32_t ms)
+ 
+ void rg_task_yield(void)
+ {
+-#if defined(ESP_PLATFORM)
+-    vPortYield();
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
++    taskYIELD();
+ #elif defined(RG_TARGET_SDL2)
+     SDL_PumpEvents();
+ #endif
+@@ -714,7 +752,7 @@ void rg_task_yield(void)
+ 
+ rg_mutex_t *rg_mutex_create(void)
+ {
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     return (rg_mutex_t *)xSemaphoreCreateMutex();
+ #elif defined(RG_TARGET_SDL2)
+     return (rg_mutex_t *)SDL_CreateMutex();
+@@ -724,7 +762,7 @@ rg_mutex_t *rg_mutex_create(void)
+ void rg_mutex_free(rg_mutex_t *mutex)
+ {
+     if (!mutex) return;
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     vSemaphoreDelete((QueueHandle_t)mutex);
+ #elif defined(RG_TARGET_SDL2)
+     SDL_DestroyMutex((SDL_mutex *)mutex);
+@@ -734,7 +772,7 @@ void rg_mutex_free(rg_mutex_t *mutex)
+ bool rg_mutex_give(rg_mutex_t *mutex)
+ {
+     RG_ASSERT_ARG(mutex);
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     return xSemaphoreGive((QueueHandle_t)mutex) == pdPASS;
+ #elif defined(RG_TARGET_SDL2)
+     return SDL_UnlockMutex((SDL_mutex *)mutex) == 0;
+@@ -744,7 +782,7 @@ bool rg_mutex_give(rg_mutex_t *mutex)
+ bool rg_mutex_take(rg_mutex_t *mutex, int timeoutMS)
+ {
+     RG_ASSERT_ARG(mutex);
+-#if defined(ESP_PLATFORM)
++#if defined(ESP_PLATFORM) || defined(RG_TARGET_BOX86)
+     int timeout = timeoutMS >= 0 ? pdMS_TO_TICKS(timeoutMS) : portMAX_DELAY;
+     return xSemaphoreTake((QueueHandle_t)mutex, timeout) == pdPASS;
+ #elif defined(RG_TARGET_SDL2)
+@@ -842,6 +880,8 @@ IRAM_ATTR int64_t rg_system_timer(void)
+ {
+ #if defined(ESP_PLATFORM)
+     return esp_timer_get_time();
++#elif defined(RG_TARGET_BOX86)
++    return bk_aon_rtc_get_us();
+ #elif defined(RG_TARGET_SDL2)
+     return (SDL_GetPerformanceCounter() * 1000000.f) / SDL_GetPerformanceFrequency();
+ #endif
+@@ -901,6 +941,9 @@ void rg_system_restart(void)
+     shutdown_cleanup();
+ #ifdef ESP_PLATFORM
+     esp_restart();
++#elif defined(RG_TARGET_BOX86)
++    bk_reboot();
++    for (;;) vTaskDelay(portMAX_DELAY);
+ #else
+     exit(1);
+ #endif
+@@ -916,16 +959,22 @@ void rg_system_switch_app(const char *partition, const char *name, const char *a
+ {
+     RG_LOGI("Switching to app %s (%s)", partition ?: "-", name ?: "-");
+ 
++#ifdef RG_TARGET_BOX86
++    box86_retro_request(partition, name, args, flags);
++#else
+     if (update_boot_config(partition, name, args, flags))
+         rg_system_restart();
+ 
+     RG_PANIC("Failed to switch app!");
++#endif
+ }
+ 
+ bool rg_system_have_app(const char *app)
+ {
+ #if defined(ESP_PLATFORM)
+     return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, app) != NULL;
++#elif defined(RG_TARGET_BOX86)
++    return app && (!strcmp(app, "retro-core") || !strcmp(app, RG_APP_LAUNCHER));
+ #elif defined(RG_TARGET_SDL2)
+     char exe[strlen(app) + 5];
+     sprintf(exe, "%s.exe", app);
+@@ -939,6 +988,9 @@ void rg_system_panic(const char *context, const char *message)
+ {
+     // Call begin_panic_trace first, it will normalize context and message for us
+     begin_panic_trace(context, message);
++#ifdef RG_TARGET_BOX86
++    printf("Retro-Go panic in %s: %s\n", context, message);
++#endif
+     // Avoid using printf functions in case we're crashing because of a busted stack
+     fputs("\n*** RG_PANIC() CALLED IN '", stdout);
+     fputs(panicTrace.context, stdout);
+@@ -964,6 +1016,7 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
+     }
+ 
+     len += vsnprintf(buffer + len, sizeof(buffer) - len, format, va);
++    len = RG_MIN(len, sizeof(buffer) - 2);
+ 
+     // Append a newline if needed only when possible
+     if (len > 0 && buffer[len - 1] != '\n')
+@@ -989,7 +1042,11 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
+         else
+     #endif
+         {
++#ifdef RG_TARGET_BOX86
++            printf("%s", buffer);
++#else
+             fputs(buffer, stdout);
++#endif
+         }
+     #ifdef RG_TARGET_SDL2
+         fflush(stdout);
+diff --git a/components/retro-go/rg_system.h b/components/retro-go/rg_system.h
+index 7810e65..897262a 100644
+--- a/components/retro-go/rg_system.h
++++ b/components/retro-go/rg_system.h
+@@ -216,8 +216,16 @@ void rg_system_panic(const char *context, const char *message) __attribute__((no
+ void rg_system_shutdown(void) __attribute__((noreturn));
+ void rg_system_sleep(void) __attribute__((noreturn));
+ void rg_system_restart(void) __attribute__((noreturn));
++#ifdef RG_TARGET_BOX86
++void rg_system_exit(void);
++#else
+ void rg_system_exit(void) __attribute__((noreturn));
++#endif
++#ifdef RG_TARGET_BOX86
++void rg_system_switch_app(const char *part, const char *name, const char *args, uint32_t flags);
++#else
+ void rg_system_switch_app(const char *part, const char *name, const char *args, uint32_t flags) __attribute__((noreturn));
++#endif
+ bool rg_system_have_app(const char *app);
+ void rg_system_set_indicator(rg_indicator_t indicator, bool on);
+ bool rg_system_get_indicator(rg_indicator_t indicator);
+diff --git a/launcher/main/applications.c b/launcher/main/applications.c
+index 6af4768..87e27c8 100644
+--- a/launcher/main/applications.c
++++ b/launcher/main/applications.c
+@@ -144,6 +144,11 @@ static void application_start(retro_file_t *file, int load_state)
+     }
+     bookmark_add(BOOK_TYPE_RECENT, file); // This could relocate *file, but we no longer need it
+     rg_system_switch_app(part, name, path, flags);
++#ifdef RG_TARGET_BOX86
++    free(part);
++    free(name);
++    free(path);
++#endif
+ }
+ 
+ static uint32_t crc_read_file(retro_file_t *file, bool interactive)
+@@ -690,9 +695,10 @@ static void application(const char *desc, const char *name, const char *exts, co
+ void applications_init(void)
+ {
+     application("Nintendo Entertainment System", "nes", "nes fc fds nsf zip", "retro-core", 16);
+-    application("Super Nintendo", "snes", "smc sfc zip", "retro-core", 0);
+     application("Nintendo Gameboy", "gb", "gb gbc zip", "retro-core", 0);
+     application("Nintendo Gameboy Color", "gbc", "gbc gb zip", "retro-core", 0);
++#ifndef RG_TARGET_BOX86
++    application("Super Nintendo", "snes", "smc sfc zip", "retro-core", 0);
+     application("Nintendo Gameboy Advance", "gba", "gba zip", "gbsp", 0);
+     application("Nintendo Game & Watch", "gw", "gw", "retro-core", 0);
+     // application("Sega SG-1000", "sg1", "sms sg sg1", "retro-core", 0);
+@@ -710,6 +716,7 @@ void applications_init(void)
+     // Special app to bootstrap native esp32 binaries from the SD card
+     // application("Bootstrap", "apps", "bin elf", "bootstrap", 0);
+ 
++#endif
+     if (!rg_system_get_app()->lowMemoryMode)
+         crc_cache_init();
+ }
+diff --git a/launcher/main/images.c b/launcher/main/images.c
+index 147c5f6..9722746 100644
+--- a/launcher/main/images.c
++++ b/launcher/main/images.c
+@@ -2356,6 +2356,9 @@ static const binfile_t logo_snes = {"logo_snes.png", 1348, {
+ };
+ 
+ 
++#ifdef RG_TARGET_BOX86
++const binfile_t *builtin_images[] = {NULL};
++#else
+ const binfile_t *builtin_images[] = {&background_2600,
+ &background_col,
+ &background_collections,
+@@ -2408,3 +2411,5 @@ const binfile_t *builtin_images[] = {&background_2600,
+ 
+ 0
+ };
++
++#endif
+diff --git a/launcher/main/main.c b/launcher/main/main.c
+index c857b85..d9f391d 100644
+--- a/launcher/main/main.c
++++ b/launcher/main/main.c
+@@ -15,6 +15,10 @@
+ #include "gui.h"
+ #include "webui.h"
+ #include "updater.h"
++#ifdef RG_TARGET_BOX86
++#include "box86_runtime.h"
++#include "box86_storage.h"
++#endif
+ 
+ static rg_app_t *app;
+ 
+@@ -248,10 +252,14 @@ static void retro_loop(void)
+ 
+         if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
+         {
++#ifdef RG_TARGET_BOX86
++            rg_gui_options_menu();
++#else
+             if (joystick == RG_KEY_MENU)
+                 rg_gui_about_menu();
+             else
+                 rg_gui_options_menu();
++#endif
+ 
+             gui_update_theme();
+             gui_save_config();
+@@ -346,6 +354,14 @@ static void retro_loop(void)
+             gui_redraw();
+         }
+ 
++#ifdef RG_TARGET_BOX86
++        if (box86_retro_launch_requested())
++        {
++            gui.joystick = 0;
++            redraw_pending = true;
++        }
++        rg_task_delay(12);
++#endif
+         rg_system_tick(rg_system_timer() - start_time);
+ 
+         if ((gui.joystick|joystick) & RG_KEY_ANY)
+@@ -412,9 +428,36 @@ void event_handler(int event, void *arg)
+         gui_redraw();
+ }
+ 
++#ifdef RG_TARGET_BOX86
++static rg_gui_event_t refresh_card_cb(rg_gui_option_t *option, rg_gui_event_t event)
++{
++    (void)option;
++    if (event == RG_DIALOG_ENTER)
++    {
++        rg_storage_init();
++        if (rg_storage_ready())
++        {
++            rg_storage_mkdir(RG_BASE_PATH_CONFIG);
++            rg_storage_mkdir(RG_BASE_PATH_CACHE);
++            gui_invalidate();
++        }
++        else
++        {
++            gui_invalidate();
++            rg_gui_alert("TF card", "Insert a FAT32 card and try again.");
++        }
++        return RG_DIALOG_REDRAW;
++    }
++    return RG_DIALOG_VOID;
++}
++#endif
++
+ static void options_handler(rg_gui_option_t *dest)
+ {
+     const rg_gui_option_t options[] = {
++#ifdef RG_TARGET_BOX86
++        {0, "Refresh TF card", NULL, RG_DIALOG_FLAG_NORMAL, &refresh_card_cb},
++#endif
+         {0, _("Color theme"),  "-", RG_DIALOG_FLAG_NORMAL, &color_theme_cb},
+         {0, _("Preview"),      "-", RG_DIALOG_FLAG_NORMAL, &show_preview_cb},
+         {0, _("Scroll mode"),  "-", RG_DIALOG_FLAG_NORMAL, &scroll_mode_cb},
+@@ -438,7 +481,11 @@ static void about_handler(rg_gui_option_t *dest)
+     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
+ }
+ 
++#ifdef RG_TARGET_BOX86
++void box86_launcher_main(void)
++#else
+ void app_main(void)
++#endif
+ {
+     const rg_handlers_t handlers = {
+         .event = &event_handler,
+diff --git a/retro-core/components/nofrendo/nes/nes.c b/retro-core/components/nofrendo/nes/nes.c
+index e27d036..d38e971 100644
+--- a/retro-core/components/nofrendo/nes/nes.c
++++ b/retro-core/components/nofrendo/nes/nes.c
+@@ -160,7 +160,8 @@ int nes_insertcart(rom_t *cart)
+         {
+             MESSAGE_ERROR("NES: BIOS file load failed from '%s'.\n", nes.fds_bios);
+             status = -3;
+-            fclose(fp);
++            if (fp)
++                fclose(fp);
+             goto _fail;
+         }
+         fclose(fp);
+@@ -219,6 +220,10 @@ void nes_shutdown(void)
+     apu_shutdown();
+     nes6502_shutdown();
+     rom_free();
++#ifdef RG_TARGET_BOX86
++    free(nes.fds_bios);
++    nes.fds_bios = NULL;
++#endif
+ }
+ 
+ /* Initialize NES CPU, hardware, etc. */
+diff --git a/retro-core/main/main_gbc.c b/retro-core/main/main_gbc.c
+index c41d282..ace2882 100644
+--- a/retro-core/main/main_gbc.c
++++ b/retro-core/main/main_gbc.c
+@@ -1,3 +1,7 @@
++#include <stdlib.h>
++#ifdef RG_TARGET_BOX86
++#include "box86_runtime.h"
++#endif
+ #include "shared.h"
+ 
+ #include <sys/time.h>
+@@ -254,6 +258,10 @@ void gbc_main(void)
+ 
+     app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, NULL);
+ 
++#ifdef RG_TARGET_BOX86
++    skipFrames = 0;
++    autoSaveSRAM_Timer = 0;
++#endif
+     updates[0] = rg_surface_create(GB_WIDTH, GB_HEIGHT, RG_PIXEL_565_BE, MEM_ANY);
+     updates[1] = rg_surface_create(GB_WIDTH, GB_HEIGHT, RG_PIXEL_565_BE, MEM_ANY);
+     currentUpdate = updates[0];
+@@ -271,7 +279,13 @@ void gbc_main(void)
+         RG_PANIC("Emulator init failed!");
+ 
+     gnuboy_set_framebuffer(currentUpdate->data);
+-    gnuboy_set_soundbuffer(malloc(AUDIO_BUFFER_LENGTH * 4), AUDIO_BUFFER_LENGTH);
++    void *sound = malloc(AUDIO_BUFFER_LENGTH * 4);
++    gnuboy_set_soundbuffer(sound, AUDIO_BUFFER_LENGTH);
++#ifdef RG_TARGET_BOX86
++    void *rom_data = NULL;
++    if (!sound)
++        goto load_failed;
++#endif
+ 
+     // Load ROM
+     if (rg_extension_match(app->romPath, "zip"))
+@@ -280,12 +294,15 @@ void gbc_main(void)
+         size_t size;
+         if (!rg_storage_unzip_file(app->romPath, NULL, &data, &size, RG_FILE_ALIGN_16KB))
+             RG_PANIC("ROM file unzipping failed!");
++#ifdef RG_TARGET_BOX86
++        rom_data = data;
++#endif
+         if (gnuboy_load_rom(data, size) < 0)
+-            RG_PANIC("ROM Loading failed!");
++            goto load_failed;
+     }
+     else if (gnuboy_load_rom_file(app->romPath) < 0)
+     {
+-        RG_PANIC("ROM Loading failed!");
++        goto load_failed;
+     }
+ 
+     // Load BIOS
+@@ -317,6 +334,10 @@ void gbc_main(void)
+ 
+     while (true)
+     {
++#ifdef RG_TARGET_BOX86
++        if (box86_retro_has_request())
++            break;
++#endif
+         joystick = rg_input_read_gamepad();
+ 
+         if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
+@@ -390,4 +411,28 @@ void gbc_main(void)
+             skipFrames--;
+         }
+     }
++#ifdef RG_TARGET_BOX86
++    rg_display_sync(true);
++    gnuboy_free_bios();
++    gnuboy_free_rom();
++    free(rom_data);
++    free(sound);
++    free((void *)sramFile);
++    rg_surface_free(updates[0]);
++    rg_surface_free(updates[1]);
++    return;
++
++load_failed:
++    rg_gui_alert("Game Boy", "Could not load this ROM.");
++    gnuboy_free_bios();
++    gnuboy_free_rom();
++    free(rom_data);
++    free(sound);
++    free((void *)sramFile);
++    rg_surface_free(updates[0]);
++    rg_surface_free(updates[1]);
++#else
++load_failed:
++    RG_PANIC("ROM Loading failed!");
++#endif
+ }
+diff --git a/retro-core/main/main_nes.c b/retro-core/main/main_nes.c
+index 4ea1c6c..ff9b0ba 100644
+--- a/retro-core/main/main_nes.c
++++ b/retro-core/main/main_nes.c
+@@ -1,3 +1,6 @@
++#ifdef RG_TARGET_BOX86
++#include "box86_runtime.h"
++#endif
+ #include "shared.h"
+ 
+ #include <nofrendo.h>
+@@ -211,7 +214,7 @@ void nes_main(void)
+ 
+     nes = nes_init(SYS_DETECT, app->sampleRate, true, RG_BASE_PATH_BIOS "/fds_bios.bin");
+     if (!nes)
+-        RG_PANIC("Init failed.");
++        goto load_failed;
+ 
+     int ret = -1;
+ 
+@@ -220,14 +223,24 @@ void nes_main(void)
+         void *data;
+         size_t size;
+         if (!rg_storage_unzip_file(app->romPath, NULL, &data, &size, RG_FILE_ALIGN_8KB))
+-            RG_PANIC("ROM file unzipping failed!");
+-        ret = nes_insertcart(rom_loadmem(data, size));
++            goto load_failed;
++        rom_t *rom = rom_loadmem(data, size);
++#ifdef RG_TARGET_BOX86
++        if (rom)
++            rom->free_data_ptr = true;
++        else
++            free(data);
++#endif
++        ret = rom ? nes_insertcart(rom) : -1;
+     }
+     else
+     {
+         ret = nes_loadfile(app->romPath);
+     }
+ 
++    if (ret < 0)
++        goto load_failed;
++#ifndef RG_TARGET_BOX86
+     if (ret == -1)
+         RG_PANIC("ROM load failed.");
+     else if (ret == -2)
+@@ -236,6 +249,7 @@ void nes_main(void)
+         RG_PANIC("BIOS file required.");
+     else if (ret < 0)
+         RG_PANIC("Unsupported ROM.");
++#endif
+ 
+     nes->blit_func = blit_screen;
+ 
+@@ -261,6 +275,10 @@ void nes_main(void)
+ 
+     while (true)
+     {
++#ifdef RG_TARGET_BOX86
++        if (box86_retro_has_request())
++            break;
++#endif
+         uint32_t joystick = rg_input_read_gamepad();
+ 
+         if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
+@@ -318,5 +336,20 @@ void nes_main(void)
+         }
+     }
+ 
++#ifdef RG_TARGET_BOX86
++    rg_display_sync(true);
++    nes_shutdown();
++    rg_surface_free(updates[0]);
++    rg_surface_free(updates[1]);
++    return;
++
++load_failed:
++    rg_gui_alert("NES", "Could not load this ROM.");
++    nes_shutdown();
++    rg_surface_free(updates[0]);
++    rg_surface_free(updates[1]);
++#else
++load_failed:
+     RG_PANIC("Nofrendo died!");
++#endif
+ }
