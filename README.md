@@ -4,15 +4,20 @@
 
 Standalone firmware repository referencing upstream [`bekencorp/bk_avdk_smp`](https://github.com/bekencorp/bk_avdk_smp) (pinned at `267759c4`) as a Git submodule with zero SDK modifications.
 
+The BOX86 Retro-Go project also references [`ducalex/retro-go`](https://github.com/ducalex/retro-go) as a Git submodule pinned at `4ced120`.
+
 ## Repository Layout
 
 ```text
 box86_firmware/
-├── .gitmodules                   # Upstream SDK submodule definition (ignore=untracked)
+├── .gitmodules                   # Upstream submodule definitions
 ├── sdk/
 │   └── bk_avdk_smp/              # Read-only upstream BK7258 SDK submodule
+├── third_party/
+│   └── retro-go/                 # Upstream Retro-Go submodule
 └── projects/
-    └── box86_factory_test/       # 86-Box factory test firmware & self-contained BSP
+    ├── box86_factory_test/       # 86-Box factory test firmware & self-contained BSP
+    └── box86_retro_go/           # Retro-Go port for BOX86
 ```
 
 ## Clone & Submodule Sync

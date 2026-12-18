@@ -4,15 +4,20 @@
 
 本仓库为独立固件业务仓库，以 Git Submodule 方式只读引用原厂 [`bekencorp/bk_avdk_smp`](https://github.com/bekencorp/bk_avdk_smp)（当前锁定 `267759c4`），保持对原厂 SDK **零修改**。
 
+BOX86 Retro-Go 工程另以 Git Submodule 方式引用 [`ducalex/retro-go`](https://github.com/ducalex/retro-go)，当前锁定 `4ced120`。
+
 ## 目录结构
 
 ```text
 box86_firmware/
-├── .gitmodules                   # 原厂 SDK 子模块配置（含 ignore=untracked）
+├── .gitmodules                   # 上游子模块配置
 ├── sdk/
 │   └── bk_avdk_smp/              # 原厂 BK7258 SDK 子模块（只读，不修改）
+├── third_party/
+│   └── retro-go/                 # Retro-Go 上游子模块
 └── projects/
-    └── box86_factory_test/       # 86 盒产测固件与工程内自包含 BSP 驱动
+    ├── box86_factory_test/       # 86 盒产测固件与工程内自包含 BSP 驱动
+    └── box86_retro_go/           # BOX86 的 Retro-Go 移植工程
 ```
 
 ## 克隆与拉取同步
