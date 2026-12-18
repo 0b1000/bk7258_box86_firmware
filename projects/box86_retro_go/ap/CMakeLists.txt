@@ -11,6 +11,7 @@ set(srcs
     bsp/lcd_backlight.c
     bsp/box86_touch.c
     retro_go_port/box86_runtime.c
+    retro_go_port/box86_save.c
     retro_go_port/box86_display.c
     retro_go_port/box86_audio.c
     retro_go_port/box86_storage.c

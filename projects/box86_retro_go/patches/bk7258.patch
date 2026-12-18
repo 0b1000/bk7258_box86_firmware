@@ -285,23 +285,39 @@ index ddc50f6..93c7f19 100644
  }
 +
 +#endif
+diff --git a/components/retro-go/rg_settings.c b/components/retro-go/rg_settings.c
+index 1f5aff6..757537c 100644
+--- a/components/retro-go/rg_settings.c
++++ b/components/retro-go/rg_settings.c
+@@ -108,8 +108,8 @@ void rg_settings_commit(void)
+ 
+         char pathbuf[RG_PATH_MAX];
+         snprintf(pathbuf, RG_PATH_MAX, "%s/%s.json", RG_BASE_PATH_CONFIG, name);
+-        if (rg_storage_write_file(pathbuf, buffer, buffer_len, 0) ||
+-            (rg_storage_mkdir(rg_dirname(pathbuf)) && rg_storage_write_file(pathbuf, buffer, buffer_len, 0)))
++        if (rg_storage_write_file(pathbuf, buffer, buffer_len, RG_FILE_ATOMIC_WRITE) ||
++            (rg_storage_mkdir(rg_dirname(pathbuf)) && rg_storage_write_file(pathbuf, buffer, buffer_len, RG_FILE_ATOMIC_WRITE)))
+         {
+             cJSON_SetNumberHelper(cJSON_GetObjectItem(branch, "changed"), 0);
+         }
 diff --git a/components/retro-go/rg_storage.c b/components/retro-go/rg_storage.c
-index ae8dd68..24a520f 100644
+index ae8dd68..b62f246 100644
 --- a/components/retro-go/rg_storage.c
 +++ b/components/retro-go/rg_storage.c
-@@ -19,7 +19,10 @@
+@@ -19,7 +19,11 @@
  #include <esp_vfs_fat.h>
  #endif
  
 -#if defined(_WIN32) || defined(_WIN64)
 +#ifdef RG_TARGET_BOX86
 +#include "box86_storage.h"
++#include "box86_save.h"
 +#include <unistd.h>
 +#elif defined(_WIN32) || defined(_WIN64)
  #include <io.h>
  #include <windows.h>
  #define access _access
-@@ -65,6 +68,10 @@ static esp_err_t sdcard_do_transaction(int slot, sdmmc_command_t *cmdinfo)
+@@ -65,6 +69,10 @@ static esp_err_t sdcard_do_transaction(int slot, sdmmc_command_t *cmdinfo)
  
  void rg_storage_init(void)
  {
@@ -312,7 +328,7 @@ index ae8dd68..24a520f 100644
      RG_ASSERT(!disk_mounted, "Storage already initialized!");
      int error_code = -1;
  
-@@ -199,6 +206,10 @@ void rg_storage_deinit(void)
+@@ -199,6 +207,10 @@ void rg_storage_deinit(void)
  
      int error_code = 0;
  
@@ -323,7 +339,7 @@ index ae8dd68..24a520f 100644
  #if defined(RG_STORAGE_SDSPI_HOST) || defined(RG_STORAGE_SDMMC_HOST)
      if (card_handle != NULL)
      {
-@@ -227,7 +238,11 @@ void rg_storage_deinit(void)
+@@ -227,7 +239,11 @@ void rg_storage_deinit(void)
  
  bool rg_storage_ready(void)
  {
@@ -335,7 +351,7 @@ index ae8dd68..24a520f 100644
  }
  
  void rg_storage_commit(void)
-@@ -315,7 +330,12 @@ rg_stat_t rg_storage_stat(const char *path)
+@@ -315,7 +331,12 @@ rg_stat_t rg_storage_stat(const char *path)
  bool rg_storage_exists(const char *path)
  {
      CHECK_PATH(path);
@@ -348,7 +364,7 @@ index ae8dd68..24a520f 100644
  }
  
  bool rg_storage_scandir(const char *path, rg_scandir_cb_t *callback, void *arg, uint32_t flags)
-@@ -324,7 +344,17 @@ bool rg_storage_scandir(const char *path, rg_scandir_cb_t *callback, void *arg,
+@@ -324,7 +345,17 @@ bool rg_storage_scandir(const char *path, rg_scandir_cb_t *callback, void *arg,
      uint32_t types = flags & (RG_SCANDIR_FILES | RG_SCANDIR_DIRS);
      size_t path_len = strlen(path) + 1;
      struct stat statbuf;
@@ -366,11 +382,78 @@ index ae8dd68..24a520f 100644
  
      if (path_len > RG_PATH_MAX - 5)
      {
+@@ -435,6 +466,10 @@ bool rg_storage_read_file(const char *path, void **data_out, size_t *data_len, u
+     void *output_buffer;
+     size_t file_size;
+ 
++#ifdef RG_TARGET_BOX86
++    char backup[RG_PATH_MAX + sizeof(".bak")];
++    path = box86_save_path(path, backup, sizeof(backup));
++#endif
+     FILE *fp = fopen(path, "rb");
+     if (!fp)
+     {
+@@ -490,12 +525,14 @@ bool rg_storage_read_file(const char *path, void **data_out, size_t *data_len, u
+     return true;
+ }
+ 
+-bool rg_storage_write_file(const char *path, const void *data_ptr, size_t data_len, uint32_t flags)
+-{
+-    RG_ASSERT_ARG(data_ptr || !data_len);
+-    CHECK_PATH(path);
++struct file_write {
++    const void *data;
++    size_t length;
++};
+ 
+-    // TODO: If atomic is true we should write to a temp file and only replace the target on success
++static bool write_file(const char *path, void *context)
++{
++    const struct file_write *write = context;
+     FILE *fp = fopen(path, "wb");
+     if (!fp)
+     {
+@@ -503,17 +540,33 @@ bool rg_storage_write_file(const char *path, const void *data_ptr, size_t data_l
+         return false;
+     }
+ 
+-    if (data_len && !fwrite(data_ptr, data_len, 1, fp))
++    if (write->length && fwrite(write->data, 1, write->length, fp) != write->length)
+     {
+         RG_LOGE("Fwrite failed (%d): '%s'", errno, path);
+         fclose(fp);
+         return false;
+     }
+ 
+-    fclose(fp);
++    if (fclose(fp) != 0)
++    {
++        RG_LOGE("Fclose failed (%d): '%s'", errno, path);
++        return false;
++    }
+     return true;
+ }
+ 
++bool rg_storage_write_file(const char *path, const void *data_ptr, size_t data_len, uint32_t flags)
++{
++    RG_ASSERT_ARG(data_ptr || !data_len);
++    CHECK_PATH(path);
++    struct file_write write = {data_ptr, data_len};
++#ifdef RG_TARGET_BOX86
++    if (flags & RG_FILE_ATOMIC_WRITE)
++        return box86_save_replace(path, write_file, &write);
++#endif
++    return write_file(path, &write);
++}
++
+ /**
+  * This is a minimal UNZIP implementation that utilizes only the miniz primitives found in ESP32's ROM.
+  * I think that we should use miniz' ZIP API instead and bundle miniz with retro-go. But first I need
 diff --git a/components/retro-go/rg_system.c b/components/retro-go/rg_system.c
-index 9f077a6..47561a7 100644
+index 9f077a6..23af09d 100644
 --- a/components/retro-go/rg_system.c
 +++ b/components/retro-go/rg_system.c
-@@ -19,6 +19,16 @@
+@@ -19,6 +19,17 @@
  #include <esp_timer.h>
  #include <esp_sleep.h>
  #include <driver/gpio.h>
@@ -383,11 +466,12 @@ index 9f077a6..47561a7 100644
 +#include <driver/aon_rtc.h>
 +#include <os/os.h>
 +#include "box86_runtime.h"
++#include "box86_save.h"
 +#define pdMS_TO_TICKS(ms) BK_MS_TO_TICKS(ms)
  #else
  #include <SDL2/SDL.h>
  #include <SDL2/SDL_mutex.h>
-@@ -53,7 +63,7 @@ struct rg_task_s
+@@ -53,7 +64,7 @@ struct rg_task_s
      void (*func)(void *arg);
      void *arg;
      // bool blocked;
@@ -396,7 +480,7 @@ index 9f077a6..47561a7 100644
      QueueHandle_t queue;
      TaskHandle_t handle;
  #else
-@@ -169,6 +179,14 @@ static void update_memory_statistics(void)
+@@ -169,6 +180,14 @@ static void update_memory_statistics(void)
      statistics.totalMemoryExt = heap_info.total_free_bytes + heap_info.total_allocated_bytes;
  
      statistics.freeStackMain = uxTaskGetStackHighWaterMark(tasks[0].handle);
@@ -411,7 +495,7 @@ index 9f077a6..47561a7 100644
  #else
      statistics.freeMemoryInt = statistics.freeBlockInt = statistics.totalMemoryInt = (1 << 28);
      statistics.freeMemoryExt = statistics.freeBlockExt = statistics.totalMemoryExt = (1 << 28);
-@@ -444,6 +462,8 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
+@@ -444,6 +463,8 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
                         // r_reason == ESP_RST_INT_WDT || r_reason == ESP_RST_WDT);
      app.isColdBoot = r_reason != ESP_RST_SW;
      tasks[0] = (rg_task_t){.handle = xTaskGetCurrentTaskHandle(), .name = "main"};
@@ -420,7 +504,7 @@ index 9f077a6..47561a7 100644
  #elif defined(RG_TARGET_SDL2)
      tasks[0] = (rg_task_t){.handle = SDL_ThreadID(), .name = "main"};
  #endif
-@@ -470,9 +490,11 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
+@@ -470,9 +491,11 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
      }
  
      rg_settings_init(enterRecoveryMode || showCrashDialog);
@@ -432,7 +516,7 @@ index 9f077a6..47561a7 100644
      rg_display_init();
      rg_gui_init();
  
-@@ -541,12 +563,12 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
+@@ -541,12 +564,12 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
  
  // FIXME: None of this is threadsafe. It works for now, but eventually it needs fixing...
  
@@ -447,7 +531,7 @@ index 9f077a6..47561a7 100644
      (task->func)(task->arg);
      vQueueDelete(task->queue);
      memset(task, 0, sizeof(rg_task_t));
-@@ -582,12 +604,25 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
+@@ -582,12 +605,25 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
      task->handle = 0;
      strncpy(task->name, name, 15);
  
@@ -474,7 +558,7 @@ index 9f077a6..47561a7 100644
  #elif defined(RG_TARGET_SDL2)
      SDL_Thread *thread = SDL_CreateThread(task_wrapper, name, task);
      SDL_DetachThread(thread);
-@@ -595,6 +630,9 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
+@@ -595,6 +631,9 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
          return task;
  #endif
  
@@ -484,7 +568,7 @@ index 9f077a6..47561a7 100644
      RG_LOGE("Task creation failed: name='%s', fn='%p', stack=%d\n", name, taskFunc, (int)stackSize);
      memset(task, 0, sizeof(rg_task_t));
  
-@@ -614,7 +652,7 @@ rg_task_t *rg_task_find(const char *name)
+@@ -614,7 +653,7 @@ rg_task_t *rg_task_find(const char *name)
  
  rg_task_t *rg_task_current(void)
  {
@@ -493,7 +577,7 @@ index 9f077a6..47561a7 100644
      TaskHandle_t handle = xTaskGetCurrentTaskHandle();
  #elif defined(RG_TARGET_SDL2)
      SDL_threadID handle = SDL_ThreadID();
-@@ -630,7 +668,7 @@ rg_task_t *rg_task_current(void)
+@@ -630,7 +669,7 @@ rg_task_t *rg_task_current(void)
  bool rg_task_send(rg_task_t *task, const rg_task_msg_t *msg)
  {
      RG_ASSERT_ARG(task && msg);
@@ -502,7 +586,7 @@ index 9f077a6..47561a7 100644
      return xQueueSend(task->queue, msg, portMAX_DELAY) == pdTRUE;
  #elif defined(RG_TARGET_SDL2)
      while (task->msgWaiting > 0)
-@@ -648,7 +686,7 @@ bool rg_task_peek(rg_task_msg_t *out)
+@@ -648,7 +687,7 @@ bool rg_task_peek(rg_task_msg_t *out)
      if (!task || !out)
          return false;
      // task->blocked = true;
@@ -511,7 +595,7 @@ index 9f077a6..47561a7 100644
      success = xQueuePeek(task->queue, out, portMAX_DELAY) == pdTRUE;
  #elif defined(RG_TARGET_SDL2)
      while (task->msgWaiting < 1)
-@@ -666,7 +704,7 @@ bool rg_task_receive(rg_task_msg_t *out)
+@@ -666,7 +705,7 @@ bool rg_task_receive(rg_task_msg_t *out)
      if (!task || !out)
          return false;
      // task->blocked = true;
@@ -520,7 +604,7 @@ index 9f077a6..47561a7 100644
      success = xQueueReceive(task->queue, out, portMAX_DELAY) == pdTRUE;
  #elif defined(RG_TARGET_SDL2)
      while (task->msgWaiting < 1)
-@@ -681,7 +719,7 @@ bool rg_task_receive(rg_task_msg_t *out)
+@@ -681,7 +720,7 @@ bool rg_task_receive(rg_task_msg_t *out)
  size_t rg_task_messages_waiting(rg_task_t *task)
  {
      if (!task) task = rg_task_current();
@@ -529,7 +613,7 @@ index 9f077a6..47561a7 100644
      return uxQueueMessagesWaiting(task->queue);
  #elif defined(RG_TARGET_SDL2)
      return task->msgWaiting;
-@@ -695,7 +733,7 @@ size_t rg_task_messages_waiting(rg_task_t *task)
+@@ -695,7 +734,7 @@ size_t rg_task_messages_waiting(rg_task_t *task)
  
  void rg_task_delay(uint32_t ms)
  {
@@ -538,7 +622,7 @@ index 9f077a6..47561a7 100644
      vTaskDelay(pdMS_TO_TICKS(ms));
  #elif defined(RG_TARGET_SDL2)
      SDL_PumpEvents();
-@@ -705,8 +743,8 @@ void rg_task_delay(uint32_t ms)
+@@ -705,8 +744,8 @@ void rg_task_delay(uint32_t ms)
  
  void rg_task_yield(void)
  {
@@ -549,7 +633,7 @@ index 9f077a6..47561a7 100644
  #elif defined(RG_TARGET_SDL2)
      SDL_PumpEvents();
  #endif
-@@ -714,7 +752,7 @@ void rg_task_yield(void)
+@@ -714,7 +753,7 @@ void rg_task_yield(void)
  
  rg_mutex_t *rg_mutex_create(void)
  {
@@ -558,7 +642,7 @@ index 9f077a6..47561a7 100644
      return (rg_mutex_t *)xSemaphoreCreateMutex();
  #elif defined(RG_TARGET_SDL2)
      return (rg_mutex_t *)SDL_CreateMutex();
-@@ -724,7 +762,7 @@ rg_mutex_t *rg_mutex_create(void)
+@@ -724,7 +763,7 @@ rg_mutex_t *rg_mutex_create(void)
  void rg_mutex_free(rg_mutex_t *mutex)
  {
      if (!mutex) return;
@@ -567,7 +651,7 @@ index 9f077a6..47561a7 100644
      vSemaphoreDelete((QueueHandle_t)mutex);
  #elif defined(RG_TARGET_SDL2)
      SDL_DestroyMutex((SDL_mutex *)mutex);
-@@ -734,7 +772,7 @@ void rg_mutex_free(rg_mutex_t *mutex)
+@@ -734,7 +773,7 @@ void rg_mutex_free(rg_mutex_t *mutex)
  bool rg_mutex_give(rg_mutex_t *mutex)
  {
      RG_ASSERT_ARG(mutex);
@@ -576,7 +660,7 @@ index 9f077a6..47561a7 100644
      return xSemaphoreGive((QueueHandle_t)mutex) == pdPASS;
  #elif defined(RG_TARGET_SDL2)
      return SDL_UnlockMutex((SDL_mutex *)mutex) == 0;
-@@ -744,7 +782,7 @@ bool rg_mutex_give(rg_mutex_t *mutex)
+@@ -744,7 +783,7 @@ bool rg_mutex_give(rg_mutex_t *mutex)
  bool rg_mutex_take(rg_mutex_t *mutex, int timeoutMS)
  {
      RG_ASSERT_ARG(mutex);
@@ -585,7 +669,7 @@ index 9f077a6..47561a7 100644
      int timeout = timeoutMS >= 0 ? pdMS_TO_TICKS(timeoutMS) : portMAX_DELAY;
      return xSemaphoreTake((QueueHandle_t)mutex, timeout) == pdPASS;
  #elif defined(RG_TARGET_SDL2)
-@@ -842,6 +880,8 @@ IRAM_ATTR int64_t rg_system_timer(void)
+@@ -842,6 +881,8 @@ IRAM_ATTR int64_t rg_system_timer(void)
  {
  #if defined(ESP_PLATFORM)
      return esp_timer_get_time();
@@ -594,7 +678,7 @@ index 9f077a6..47561a7 100644
  #elif defined(RG_TARGET_SDL2)
      return (SDL_GetPerformanceCounter() * 1000000.f) / SDL_GetPerformanceFrequency();
  #endif
-@@ -901,6 +941,9 @@ void rg_system_restart(void)
+@@ -901,6 +942,9 @@ void rg_system_restart(void)
      shutdown_cleanup();
  #ifdef ESP_PLATFORM
      esp_restart();
@@ -604,7 +688,7 @@ index 9f077a6..47561a7 100644
  #else
      exit(1);
  #endif
-@@ -916,16 +959,22 @@ void rg_system_switch_app(const char *partition, const char *name, const char *a
+@@ -916,16 +960,22 @@ void rg_system_switch_app(const char *partition, const char *name, const char *a
  {
      RG_LOGI("Switching to app %s (%s)", partition ?: "-", name ?: "-");
  
@@ -627,7 +711,7 @@ index 9f077a6..47561a7 100644
  #elif defined(RG_TARGET_SDL2)
      char exe[strlen(app) + 5];
      sprintf(exe, "%s.exe", app);
-@@ -939,6 +988,9 @@ void rg_system_panic(const char *context, const char *message)
+@@ -939,6 +989,9 @@ void rg_system_panic(const char *context, const char *message)
  {
      // Call begin_panic_trace first, it will normalize context and message for us
      begin_panic_trace(context, message);
@@ -637,7 +721,7 @@ index 9f077a6..47561a7 100644
      // Avoid using printf functions in case we're crashing because of a busted stack
      fputs("\n*** RG_PANIC() CALLED IN '", stdout);
      fputs(panicTrace.context, stdout);
-@@ -964,6 +1016,7 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
+@@ -964,6 +1017,7 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
      }
  
      len += vsnprintf(buffer + len, sizeof(buffer) - len, format, va);
@@ -645,7 +729,7 @@ index 9f077a6..47561a7 100644
  
      // Append a newline if needed only when possible
      if (len > 0 && buffer[len - 1] != '\n')
-@@ -989,7 +1042,11 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
+@@ -989,7 +1043,11 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
          else
      #endif
          {
@@ -657,6 +741,103 @@ index 9f077a6..47561a7 100644
          }
      #ifdef RG_TARGET_SDL2
          fflush(stdout);
+@@ -1260,7 +1318,7 @@ static void emu_update_save_slot(uint8_t slot)
+     if (slot != last_written)
+     {
+         char *filename = rg_emu_get_path(RG_PATH_SAVE_STATE + 0xFF, app.romPath);
+-        if (rg_storage_write_file(filename, (void *)&slot, sizeof(slot), 0))
++        if (rg_storage_write_file(filename, (void *)&slot, sizeof(slot), RG_FILE_ATOMIC_WRITE))
+             last_written = slot;
+         free(filename);
+     }
+@@ -1293,7 +1351,12 @@ bool rg_emu_load_state(uint8_t slot)
+ 
+     rg_gui_draw_hourglass();
+ 
+-    if (!(success = (*app.handlers.loadState)(filename)))
++    const char *load_path = filename;
++#ifdef RG_TARGET_BOX86
++    char backup[RG_PATH_MAX + sizeof(".bak")];
++    load_path = box86_save_path(filename, backup, sizeof(backup));
++#endif
++    if (!(success = (*app.handlers.loadState)(load_path)))
+     {
+         RG_LOGE("Load failed!\n");
+     }
+@@ -1307,6 +1370,14 @@ bool rg_emu_load_state(uint8_t slot)
+     return success;
+ }
+ 
++#ifdef RG_TARGET_BOX86
++static bool write_save_state(const char *temporary, void *context)
++{
++    (void)context;
++    return app.handlers.saveState(temporary);
++}
++#endif
++
+ bool rg_emu_save_state(uint8_t slot)
+ {
+     if (!app.romPath || !app.handlers.saveState)
+@@ -1316,7 +1387,6 @@ bool rg_emu_save_state(uint8_t slot)
+     }
+ 
+     char *filename = rg_emu_get_path(RG_PATH_SAVE_STATE + slot, app.romPath);
+-    char tempname[RG_PATH_MAX + 8];
+     bool success = false;
+ 
+     RG_LOGI("Saving state to '%s'.\n", filename);
+@@ -1329,6 +1399,10 @@ bool rg_emu_save_state(uint8_t slot)
+         RG_LOGE("Unable to create dir, save might fail...\n");
+     }
+ 
++#ifdef RG_TARGET_BOX86
++    success = box86_save_replace(filename, write_save_state, NULL);
++#else
++    char tempname[RG_PATH_MAX + 8];
+     #define tempname(ext) strcat(strcpy(tempname, filename), ext)
+ 
+     if ((*app.handlers.saveState)(tempname(".new")))
+@@ -1344,9 +1418,15 @@ bool rg_emu_save_state(uint8_t slot)
+ 
+     if (!success)
+     {
+-        RG_LOGE("Save failed!\n");
+-        rename(filename, tempname(".bak"));
++        rename(tempname(".bak"), filename);
+         remove(tempname(".new"));
++    }
++    #undef tempname
++#endif
++
++    if (!success)
++    {
++        RG_LOGE("Save failed!\n");
+         rg_gui_alert("Save failed", NULL);
+     }
+     else
+@@ -1358,7 +1438,6 @@ bool rg_emu_save_state(uint8_t slot)
+         emu_update_save_slot(slot);
+     }
+ 
+-    #undef tempname
+     free(filename);
+ 
+     rg_storage_commit();
+@@ -1411,7 +1490,12 @@ rg_emu_states_t *rg_emu_get_states(const char *romPath, size_t slots)
+         rg_emu_slot_t *slot = &result->slots[i];
+         char *preview = rg_emu_get_path(RG_PATH_SCREENSHOT + i, romPath);
+         char *file = rg_emu_get_path(RG_PATH_SAVE_STATE + i, romPath);
+-        rg_stat_t info = rg_storage_stat(file);
++        const char *load_path = file;
++#ifdef RG_TARGET_BOX86
++        char backup[RG_PATH_MAX + sizeof(".bak")];
++        load_path = box86_save_path(file, backup, sizeof(backup));
++#endif
++        rg_stat_t info = rg_storage_stat(load_path);
+         strcpy(slot->preview, preview);
+         strcpy(slot->file, file);
+         slot->id = i;
 diff --git a/components/retro-go/rg_system.h b/components/retro-go/rg_system.h
 index 7810e65..897262a 100644
 --- a/components/retro-go/rg_system.h
@@ -679,10 +860,20 @@ index 7810e65..897262a 100644
  void rg_system_set_indicator(rg_indicator_t indicator, bool on);
  bool rg_system_get_indicator(rg_indicator_t indicator);
 diff --git a/launcher/main/applications.c b/launcher/main/applications.c
-index 6af4768..87e27c8 100644
+index 6af4768..2bfa30a 100644
 --- a/launcher/main/applications.c
 +++ b/launcher/main/applications.c
-@@ -144,6 +144,11 @@ static void application_start(retro_file_t *file, int load_state)
+@@ -6,6 +6,9 @@
+ #include <errno.h>
+ 
+ #include "applications.h"
++#ifdef RG_TARGET_BOX86
++#include "box86_save.h"
++#endif
+ #include "bookmarks.h"
+ #include "gui.h"
+ 
+@@ -144,6 +147,11 @@ static void application_start(retro_file_t *file, int load_state)
      }
      bookmark_add(BOOK_TYPE_RECENT, file); // This could relocate *file, but we no longer need it
      rg_system_switch_app(part, name, path, flags);
@@ -694,7 +885,49 @@ index 6af4768..87e27c8 100644
  }
  
  static uint32_t crc_read_file(retro_file_t *file, bool interactive)
-@@ -690,9 +695,10 @@ static void application(const char *desc, const char *name, const char *exts, co
+@@ -595,7 +603,12 @@ void application_show_file_menu(retro_file_t *file, bool advanced)
+     char *sram_path = rg_emu_get_path(RG_PATH_SAVE_SRAM, rom_path);
+     rg_emu_states_t *savestates = rg_emu_get_states(rom_path, 4);
+     bool has_save = savestates->used > 0; // Don't rely on file->saves just yet
++#ifdef RG_TARGET_BOX86
++    char backup[RG_PATH_MAX + sizeof(".bak")];
++    bool has_sram = rg_storage_exists(box86_save_path(sram_path, backup, sizeof(backup)));
++#else
+     bool has_sram = rg_storage_exists(sram_path);
++#endif
+     bool is_fav = bookmark_exists(BOOK_TYPE_FAVORITE, file);
+     int slot = -1;
+ 
+@@ -626,13 +639,27 @@ void application_show_file_menu(retro_file_t *file, bool advanced)
+     case 2:
+         while ((slot = rg_gui_savestate_menu(_("Delete save?"), rom_path)) != -1)
+         {
+-            remove(savestates->slots[slot].preview);
++#ifdef RG_TARGET_BOX86
++            if (!box86_save_delete(savestates->slots[slot].file))
++            {
++                rg_gui_alert("Delete failed", NULL);
++                break;
++            }
++#else
+             remove(savestates->slots[slot].file);
++#endif
++            remove(savestates->slots[slot].preview);
++            savestates->slots[slot].is_used = false;
+             // FIXME: We should update the last slot used here
+         }
+         if (has_sram && rg_gui_confirm(_("Delete sram file?"), 0, 0))
+         {
++#ifdef RG_TARGET_BOX86
++            if (!box86_save_delete(sram_path))
++                rg_gui_alert("Delete failed", NULL);
++#else
+             remove(sram_path);
++#endif
+         }
+         break;
+ 
+@@ -690,9 +717,10 @@ static void application(const char *desc, const char *name, const char *exts, co
  void applications_init(void)
  {
      application("Nintendo Entertainment System", "nes", "nes fc fds nsf zip", "retro-core", 16);
@@ -706,7 +939,7 @@ index 6af4768..87e27c8 100644
      application("Nintendo Gameboy Advance", "gba", "gba zip", "gbsp", 0);
      application("Nintendo Game & Watch", "gw", "gw", "retro-core", 0);
      // application("Sega SG-1000", "sg1", "sms sg sg1", "retro-core", 0);
-@@ -710,6 +716,7 @@ void applications_init(void)
+@@ -710,6 +738,7 @@ void applications_init(void)
      // Special app to bootstrap native esp32 binaries from the SD card
      // application("Bootstrap", "apps", "bin elf", "bootstrap", 0);
  
@@ -828,6 +1061,125 @@ index c857b85..d9f391d 100644
  {
      const rg_handlers_t handlers = {
          .event = &event_handler,
+diff --git a/retro-core/components/gnuboy/gnuboy.c b/retro-core/components/gnuboy/gnuboy.c
+index 5e9bc73..355f12d 100644
+--- a/retro-core/components/gnuboy/gnuboy.c
++++ b/retro-core/components/gnuboy/gnuboy.c
+@@ -5,6 +5,10 @@
+ #include "cpu.h"
+ #include "sound.h"
+ #include "lcd.h"
++#ifdef RG_TARGET_BOX86
++#include "config.h"
++#include "box86_save.h"
++#endif
+ 
+ #define hw GB
+ 
+@@ -541,6 +545,10 @@ int gnuboy_load_sram(const char *file)
+ 	if (!cart.has_battery || !cart.ramsize || !file || !*file)
+ 		return -1;
+ 
++#ifdef RG_TARGET_BOX86
++	char backup[RG_PATH_MAX + sizeof(".bak")];
++	file = box86_save_path(file, backup, sizeof(backup));
++#endif
+ 	FILE *f = fopen(file, "rb");
+ 	if (!f)
+ 		return -2;
+@@ -555,7 +563,7 @@ int gnuboy_load_sram(const char *file)
+ 		if (fseek(f, i * 8192, SEEK_SET) == 0 && fread(cart.rambanks[i], 8192, 1, f) == 1)
+ 		{
+ 			MESSAGE_INFO("Loaded SRAM bank %d.\n", i);
+-			cart.sram_saved = (1 << i);
++			cart.sram_saved |= (1U << i);
+ 		}
+ 	}
+ 
+@@ -587,11 +595,44 @@ int gnuboy_load_sram(const char *file)
+  * If quick_save is set to true, sram_save will only save the sectors that
+  * changed + the rtc. If set to false then a full sram file is created.
+  */
++#ifdef RG_TARGET_BOX86
++static bool write_sram(const char *file, void *context)
++{
++	(void)context;
++	FILE *f = fopen(file, "wb");
++	if (!f)
++		return false;
++
++	size_t bytes = cart.ramsize * 8192U;
++	bool success = fwrite(cart.rambanks, 1, bytes, f) == bytes;
++	if (success && cart.has_rtc)
++	{
++		uint64_t time = RTC_BASE + cart.rtc.s + (cart.rtc.m * 60) + (cart.rtc.h * 3600) + (cart.rtc.d * 86400);
++		uint32_t rtc[12] = {
++			cart.rtc.s, cart.rtc.m, cart.rtc.h, cart.rtc.d, cart.rtc.flags,
++			cart.rtc.regs[0], cart.rtc.regs[1], cart.rtc.regs[2], cart.rtc.regs[3], cart.rtc.regs[4],
++			(uint32_t)time, (uint32_t)(time >> 32),
++		};
++		success = fwrite(rtc, sizeof(rtc), 1, f) == 1;
++	}
++	return fclose(f) == 0 && success;
++}
++#endif
++
+ int gnuboy_save_sram(const char *file, bool quick_save)
+ {
+ 	if (!cart.has_battery || !cart.ramsize || !file || !*file)
+ 		return -1;
+ 
++#ifdef RG_TARGET_BOX86
++	(void)quick_save;
++	if (!box86_save_replace(file, write_sram, NULL))
++		return -1;
++
++	cart.sram_dirty = 0;
++	cart.sram_saved = (1U << cart.ramsize) - 1U;
++	return 0;
++#else
+ 	FILE *f = fopen(file, "wb");
+ 	if (!f)
+ 		return -2;
+@@ -645,6 +686,7 @@ int gnuboy_save_sram(const char *file, bool quick_save)
+ 	fclose(f);
+ 
+ 	return cart.sram_dirty ? -1 : 0;
++#endif
+ }
+ 
+ 
+@@ -820,7 +862,7 @@ static int do_save_load(const char *file, bool save)
+ 
+ 		for (int i = 0; blocks[i].ptr != NULL; i++)
+ 		{
+-			if (fwrite(blocks[i].ptr, 4096, blocks[i].len, fp) < 1)
++			if (fwrite(blocks[i].ptr, 4096, blocks[i].len, fp) != blocks[i].len)
+ 			{
+ 				MESSAGE_ERROR("Write error in block %d\n", i);
+ 				goto _error;
+@@ -834,7 +876,7 @@ static int do_save_load(const char *file, bool save)
+ 
+ 		for (int i = 0; blocks[i].ptr != NULL; i++)
+ 		{
+-			if (fread(blocks[i].ptr, 4096, blocks[i].len, fp) < 1)
++			if (fread(blocks[i].ptr, 4096, blocks[i].len, fp) != blocks[i].len)
+ 			{
+ 				MESSAGE_ERROR("Read error in block %d\n", i);
+ 				goto _error;
+@@ -887,10 +929,10 @@ static int do_save_load(const char *file, bool save)
+ 		gb_hw_updatemap();
+ 	}
+ 
+-	fclose(fp);
++	int status = fclose(fp);
+ 	free(buf);
+ 
+-	return 0;
++	return status == 0 ? 0 : -1;
+ 
+ _error:
+ 	if (fp) fclose(fp);
 diff --git a/retro-core/components/nofrendo/nes/nes.c b/retro-core/components/nofrendo/nes/nes.c
 index e27d036..d38e971 100644
 --- a/retro-core/components/nofrendo/nes/nes.c
@@ -853,8 +1205,31 @@ index e27d036..d38e971 100644
  }
  
  /* Initialize NES CPU, hardware, etc. */
+diff --git a/retro-core/components/nofrendo/nes/state.c b/retro-core/components/nofrendo/nes/state.c
+index a9e4383..58e2072 100644
+--- a/retro-core/components/nofrendo/nes/state.c
++++ b/retro-core/components/nofrendo/nes/state.c
+@@ -273,11 +273,16 @@ int state_save(const char* fn)
+    /****************************************************/
+ 
+    // Update number of blocks
+-   fseek(file, 4, SEEK_SET);
++   if (fseek(file, 4, SEEK_SET) != 0)
++      goto _error;
+    numberOfBlocks = swap32(numberOfBlocks);
+    _fwrite(&numberOfBlocks, 4);
+ 
+-   fclose(file);
++   if (fclose(file) != 0)
++   {
++      MESSAGE_ERROR("state_save: Close failed!\n");
++      return -1;
++   }
+ 
+    MESSAGE_INFO("state_save: Game saved!\n");
+ 
 diff --git a/retro-core/main/main_gbc.c b/retro-core/main/main_gbc.c
-index c41d282..ace2882 100644
+index c41d282..a26ecd9 100644
 --- a/retro-core/main/main_gbc.c
 +++ b/retro-core/main/main_gbc.c
 @@ -1,3 +1,7 @@
@@ -920,7 +1295,27 @@ index c41d282..ace2882 100644
          joystick = rg_input_read_gamepad();
  
          if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
-@@ -390,4 +411,28 @@ void gbc_main(void)
+@@ -324,7 +345,8 @@ void gbc_main(void)
+             if (joystick & RG_KEY_MENU)
+             {
+                 if (gnuboy_sram_dirty()) // save in case the user quits
+-                    gnuboy_save_sram(sramFile, false);
++                    if (gnuboy_save_sram(sramFile, false) < 0)
++                        rg_gui_alert("Save failed", "Game Boy battery RAM could not be written.");
+                 rg_gui_game_menu();
+             }
+             else
+@@ -368,7 +390,8 @@ void gbc_main(void)
+             }
+             else if (--autoSaveSRAM_Timer == 0)
+             {
+-                gnuboy_save_sram(sramFile, true);
++                if (gnuboy_save_sram(sramFile, true) < 0)
++                    RG_LOGE("Game Boy battery RAM could not be written.");
+             }
+         }
+ 
+@@ -390,4 +413,28 @@ void gbc_main(void)
              skipFrames--;
          }
      }
