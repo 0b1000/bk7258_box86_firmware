@@ -988,26 +988,6 @@ index 6af4768..2bfa30a 100644
      if (!rg_system_get_app()->lowMemoryMode)
          crc_cache_init();
  }
-diff --git a/launcher/main/images.c b/launcher/main/images.c
-index 147c5f6..9722746 100644
---- a/launcher/main/images.c
-+++ b/launcher/main/images.c
-@@ -2356,6 +2356,9 @@ static const binfile_t logo_snes = {"logo_snes.png", 1348, {
- };
- 
- 
-+#ifdef RG_TARGET_BOX86
-+const binfile_t *builtin_images[] = {NULL};
-+#else
- const binfile_t *builtin_images[] = {&background_2600,
- &background_col,
- &background_collections,
-@@ -2408,3 +2411,5 @@ const binfile_t *builtin_images[] = {&background_2600,
- 
- 0
- };
-+
-+#endif
 diff --git a/launcher/main/main.c b/launcher/main/main.c
 index c857b85..d9f391d 100644
 --- a/launcher/main/main.c

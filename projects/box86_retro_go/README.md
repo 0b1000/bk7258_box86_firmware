@@ -16,7 +16,7 @@ make tty PORT=/dev/ttyUSB0
 
 可烧录的文件是 `build/bk7258/box86_retro_go/package/all-app.bin`。Retro-Go 子模块位于 [third_party/retro-go](../../third_party/retro-go)，固定为 `4ced120669750ca7228fd0414211430c1d923166`。Makefile 从子模块的当前提交导出源码到 `build/retro-go-source`，再应用 [patches/bk7258.patch](patches/bk7258.patch)。子模块提交、补丁或 Makefile 变化时会重新生成构建源码，并刷新源码时间戳以触发重新编译。也可运行 `make prepare-retro-go` 单独准备源码。Retro-Go 及其组件的版权和许可证随子模块提供。
 
-BOX86 平台实现位于 [ap/retro_go_port](ap/retro_go_port)，补丁负责将上游接入这些实现，以及游戏切换、设置与存档等集成改动。本工程使用精简的英文界面。自定义主题、ROM 和存档放在 TF 卡。
+BOX86 平台实现位于 [ap/retro_go_port](ap/retro_go_port)，补丁负责将上游接入这些实现，以及游戏切换、设置与存档等集成改动。默认主题直接使用上游的图片资源和资源表，包含 NES、GB、GBC、收藏和最近游玩页面的 logo、标题图与背景。本工程使用精简的英文界面。自定义主题、ROM 和存档放在 TF 卡。
 
 首次从模板固件迁移时，通过串口刷写完整合包。新布局将 AP 代码区扩展到 1496 KiB，范围为 `0x154000–0x2CA000`。OTA 暂存区迁至 `0x400000–0x780000`，原暂存区中的升级包需重新准备，应用内升级暂不开放。用户配置保留在 `0x3EB000–0x3FA000`，EasyFlash、RF 校准和系统网络数据也保留原地址。烧录只更新合包覆盖的区间。
 
@@ -50,4 +50,4 @@ ap_cmd retro
 
 运行 `ap_cmd retro` 可查看 TF 卡状态、可用堆和 PSRAM。
 
-当前上板验证覆盖 Retro-Go 冷启动、屏幕驱动及触控探测、TF 卡挂载和配置读取、32 kHz 扬声器后端初始化。
+当前上板验证覆盖 Retro-Go 冷启动、游戏库默认主题的 logo 和背景显示、屏幕驱动及触控探测、TF 卡挂载和配置读取、32 kHz 扬声器后端初始化。
