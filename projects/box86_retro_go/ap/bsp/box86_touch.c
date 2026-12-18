@@ -70,7 +70,7 @@
 #define CHSC5XXX_TOUCH_DOWN          (0x00U)
 #define CHSC5XXX_TOUCH_UP            (0x04U)
 #define CHSC5XXX_TOUCH_CONTACT       (0x08U)
-#define CHSC5XXX_TOUCH_ID_NONE       (0x0FU)
+#define CHSC5XXX_TOUCH_ID_NONE       BOX86_TOUCH_TRACK_IDS
 
 /* Supported IC type IDs at 0x20000080 */
 #define CHSC5XXX_IC_CHSC5472         (0x00U)
@@ -200,7 +200,7 @@ static void chsc5xxx_parse_points(const uint8_t *raw_buf, tp_data_t *out_data, u
 	}
 }
 
-static bk_err_t chsc5xxx_read_tp_info(uint8_t max_num, tp_data_t *pt_out)
+static bk_err_t chsc5xxx_read_tp_info(uint8_t max_num, tp_data_t *pt_out, bool *normal)
 {
 	if ((pt_out == NULL) || (max_num == 0U)) {
 		return BK_ERR_PARAM;
@@ -222,7 +222,8 @@ static bk_err_t chsc5xxx_read_tp_info(uint8_t max_num, tp_data_t *pt_out)
 
 	os_memset(pt_out, 0x00, max_num * sizeof(tp_data_t));
 
-	if (s_read_buff[0] == CHSC5XXX_EVENT_NORMAL) {
+	*normal = s_read_buff[0] == CHSC5XXX_EVENT_NORMAL;
+	if (*normal) {
 		uint8_t finger_num = s_read_buff[1] & 0x0FU;
 		chsc5xxx_parse_points(s_read_buff, pt_out, MIN(finger_num, points_to_read));
 	}
@@ -371,14 +372,17 @@ static void tp_process_task(beken_thread_arg_t arg)
 			continue;
 		}
 
-		bk_err_t read_ret = chsc5xxx_read_tp_info(CHSC5XXX_TRACKED_POINTS, tp_data);
+		bool normal = false;
+		bk_err_t read_ret = chsc5xxx_read_tp_info(CHSC5XXX_TRACKED_POINTS, tp_data, &normal);
 		if (read_ret != BK_OK) {
 			if (read_ret != BK_ERR_I2C_ID_NOT_INIT) {
 				LOGE("%s: read tp info fail (ret=%d)\r\n", __func__, read_ret);
 			}
-			memset(tp_data, 0, sizeof(tp_data));
+			s_submit(NULL, 0);
+		} else if (normal) {
+			/* Other controller events carry no active-contact snapshot. */
+			touch_active = tp_handle_points(tp_data, width, height);
 		}
-		touch_active = tp_handle_points(tp_data, width, height);
 
 		if (s_tp_running) {
 			BK_LOG_ON_ERR(bk_gpio_enable_interrupt(BSP_TP_CHSC5XXX_INT_GPIO));

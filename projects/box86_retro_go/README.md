@@ -30,7 +30,13 @@ retro-go/config/
 retro-go/saves/
 ```
 
-方向键切换游戏分类或选择条目，A 确认，B 返回。游戏中可同时按方向键和 A/B。Start 和 Select 位于底部，MENU 打开暂停菜单。入库前可以从 MENU → Launcher options → Refresh TF card 重新挂载和刷新卡。游戏内的暂停菜单可保存、载入和退出游戏。
+用方向控件切换游戏分类或选择条目，A 确认，B 返回。游戏中可同时按方向和动作键。Start 和 Select 位于底部，MENU 打开暂停菜单。入库前可以从 MENU → Launcher options → Refresh TF card 重新挂载和刷新卡。游戏内的暂停菜单可保存、载入和退出游戏。
+
+在游戏库按 MENU，或在游戏中打开 MENU → Options，可分别切换 **Touch direction** 和 **Touch action keys**。默认是十字键（D-pad）和 A/B 两键。也可选虚拟摇杆（Joystick）和 A/B/X/Y 四键。两项即时生效，退出 Options 时会写入 TF 卡的全局配置，换游戏和重启后继续使用。
+
+十字键和摇杆均支持八方向。十字键方向区的四个斜角分别同时按下相邻的两个方向，可滑动切换，并与另一手指按住的动作键组合。
+
+面键按 Xbox 方位排列。A 在下，B 在右，四键模式另有左侧 X 和上方 Y。GB/GBC 和 NES 中，长按 X 连发 B，长按 Y 连发 A。普通 A/B 长按保持该键按下。
 
 ## 串口诊断
 

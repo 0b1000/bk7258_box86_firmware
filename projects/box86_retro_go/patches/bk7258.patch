@@ -163,18 +163,19 @@ index d1b6eac..a5d19e7 100644
          .border_file = rg_settings_get_string(NS_APP, SETTING_BORDER, NULL),
          .custom_zoom = rg_settings_get_number(NS_APP, SETTING_CUSTOM_ZOOM, 1.0),
 diff --git a/components/retro-go/rg_gui.c b/components/retro-go/rg_gui.c
-index 1dec0e1..9ad123f 100644
+index 1dec0e1..3038b89 100644
 --- a/components/retro-go/rg_gui.c
 +++ b/components/retro-go/rg_gui.c
-@@ -1,4 +1,7 @@
+@@ -1,4 +1,8 @@
  #include "rg_system.h"
 +#ifdef RG_TARGET_BOX86
 +#include "box86_input.h"
++#include "box86_runtime.h"
 +#endif
  #include "rg_gui.h"
  
  #include <cJSON.h>
-@@ -863,6 +866,12 @@ rg_rect_t rg_gui_draw_message(const char *format, ...) // const rg_rect_t *rect,
+@@ -863,6 +867,12 @@ rg_rect_t rg_gui_draw_message(const char *format, ...) // const rg_rect_t *rect,
  
  intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, int selected_index)
  {
@@ -187,7 +188,7 @@ index 1dec0e1..9ad123f 100644
      rg_gui_option_t *options = (rg_gui_option_t *)options_const;
      size_t options_count = get_dialog_items_count(options_const);
  
-@@ -1009,6 +1018,10 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
+@@ -1009,6 +1019,10 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
      rg_display_force_redraw();
      // free(shadow_options);
      free(shadow_text_buffer);
@@ -198,6 +199,44 @@ index 1dec0e1..9ad123f 100644
  
      if (event == RG_DIALOG_CANCEL || sel < 0)
          return RG_DIALOG_CANCELLED;
+@@ -2012,6 +2026,26 @@ static rg_gui_event_t app_options_cb(rg_gui_option_t *option, rg_gui_event_t eve
+     return RG_DIALOG_VOID;
+ }
+ 
++#ifdef RG_TARGET_BOX86
++static rg_gui_event_t touch_layout_cb(rg_gui_option_t *option, rg_gui_event_t event)
++{
++    bool actions = option->arg == 1;
++    const char *key = actions ? BOX86_SETTING_TOUCH_ACTIONS : BOX86_SETTING_TOUCH_DIRECTION;
++    bool enabled = rg_settings_get_number(NS_GLOBAL, key, 0) == 1;
++
++    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
++    {
++        enabled = !enabled;
++        rg_settings_set_number(NS_GLOBAL, key, enabled);
++        box86_retro_apply_touch_layout();
++    }
++
++    strcpy(option->value, actions ? (enabled ? "A/B/X/Y" : "A/B")
++                                  : (enabled ? "Joystick" : "D-pad"));
++    return RG_DIALOG_VOID;
++}
++#endif
++
+ void rg_gui_options_menu(void)
+ {
+     rg_gui_option_t options[20] = {
+@@ -2020,6 +2054,10 @@ void rg_gui_options_menu(void)
+         #endif
+         {0, _("Volume"),        "-", RG_DIALOG_FLAG_NORMAL, &volume_update_cb},
+         {0, _("Audio out"),     "-", RG_DIALOG_FLAG_NORMAL, &audio_update_cb},
++#ifdef RG_TARGET_BOX86
++        {0, "Touch direction",   "-", RG_DIALOG_FLAG_NORMAL, &touch_layout_cb},
++        {1, "Touch action keys", "-", RG_DIALOG_FLAG_NORMAL, &touch_layout_cb},
++#endif
+         RG_DIALOG_END,
+     };
+     const rg_gui_option_t misc_options[] = {
 diff --git a/components/retro-go/rg_input.c b/components/retro-go/rg_input.c
 index b49c05e..cee9994 100644
 --- a/components/retro-go/rg_input.c
@@ -450,7 +489,7 @@ index ae8dd68..b62f246 100644
   * This is a minimal UNZIP implementation that utilizes only the miniz primitives found in ESP32's ROM.
   * I think that we should use miniz' ZIP API instead and bundle miniz with retro-go. But first I need
 diff --git a/components/retro-go/rg_system.c b/components/retro-go/rg_system.c
-index 9f077a6..23af09d 100644
+index 9f077a6..b265682 100644
 --- a/components/retro-go/rg_system.c
 +++ b/components/retro-go/rg_system.c
 @@ -19,6 +19,17 @@
@@ -504,11 +543,13 @@ index 9f077a6..23af09d 100644
  #elif defined(RG_TARGET_SDL2)
      tasks[0] = (rg_task_t){.handle = SDL_ThreadID(), .name = "main"};
  #endif
-@@ -470,9 +491,11 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
+@@ -470,9 +491,13 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
      }
  
      rg_settings_init(enterRecoveryMode || showCrashDialog);
-+    #ifndef RG_TARGET_BOX86
++    #ifdef RG_TARGET_BOX86
++    box86_retro_apply_touch_layout();
++    #else
      app.configNs = rg_settings_get_string(NS_BOOT, SETTING_BOOT_NAME, app.configNs);
      app.bootArgs = rg_settings_get_string(NS_BOOT, SETTING_BOOT_ARGS, app.bootArgs);
      app.bootFlags = rg_settings_get_number(NS_BOOT, SETTING_BOOT_FLAGS, app.bootFlags);
@@ -516,7 +557,7 @@ index 9f077a6..23af09d 100644
      rg_display_init();
      rg_gui_init();
  
-@@ -541,12 +564,12 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
+@@ -541,12 +566,12 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
  
  // FIXME: None of this is threadsafe. It works for now, but eventually it needs fixing...
  
@@ -531,7 +572,7 @@ index 9f077a6..23af09d 100644
      (task->func)(task->arg);
      vQueueDelete(task->queue);
      memset(task, 0, sizeof(rg_task_t));
-@@ -582,12 +605,25 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
+@@ -582,12 +607,25 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
      task->handle = 0;
      strncpy(task->name, name, 15);
  
@@ -558,7 +599,7 @@ index 9f077a6..23af09d 100644
  #elif defined(RG_TARGET_SDL2)
      SDL_Thread *thread = SDL_CreateThread(task_wrapper, name, task);
      SDL_DetachThread(thread);
-@@ -595,6 +631,9 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
+@@ -595,6 +633,9 @@ rg_task_t *rg_task_create(const char *name, void (*taskFunc)(void *arg), void *a
          return task;
  #endif
  
@@ -568,7 +609,7 @@ index 9f077a6..23af09d 100644
      RG_LOGE("Task creation failed: name='%s', fn='%p', stack=%d\n", name, taskFunc, (int)stackSize);
      memset(task, 0, sizeof(rg_task_t));
  
-@@ -614,7 +653,7 @@ rg_task_t *rg_task_find(const char *name)
+@@ -614,7 +655,7 @@ rg_task_t *rg_task_find(const char *name)
  
  rg_task_t *rg_task_current(void)
  {
@@ -577,7 +618,7 @@ index 9f077a6..23af09d 100644
      TaskHandle_t handle = xTaskGetCurrentTaskHandle();
  #elif defined(RG_TARGET_SDL2)
      SDL_threadID handle = SDL_ThreadID();
-@@ -630,7 +669,7 @@ rg_task_t *rg_task_current(void)
+@@ -630,7 +671,7 @@ rg_task_t *rg_task_current(void)
  bool rg_task_send(rg_task_t *task, const rg_task_msg_t *msg)
  {
      RG_ASSERT_ARG(task && msg);
@@ -586,7 +627,7 @@ index 9f077a6..23af09d 100644
      return xQueueSend(task->queue, msg, portMAX_DELAY) == pdTRUE;
  #elif defined(RG_TARGET_SDL2)
      while (task->msgWaiting > 0)
-@@ -648,7 +687,7 @@ bool rg_task_peek(rg_task_msg_t *out)
+@@ -648,7 +689,7 @@ bool rg_task_peek(rg_task_msg_t *out)
      if (!task || !out)
          return false;
      // task->blocked = true;
@@ -595,7 +636,7 @@ index 9f077a6..23af09d 100644
      success = xQueuePeek(task->queue, out, portMAX_DELAY) == pdTRUE;
  #elif defined(RG_TARGET_SDL2)
      while (task->msgWaiting < 1)
-@@ -666,7 +705,7 @@ bool rg_task_receive(rg_task_msg_t *out)
+@@ -666,7 +707,7 @@ bool rg_task_receive(rg_task_msg_t *out)
      if (!task || !out)
          return false;
      // task->blocked = true;
@@ -604,7 +645,7 @@ index 9f077a6..23af09d 100644
      success = xQueueReceive(task->queue, out, portMAX_DELAY) == pdTRUE;
  #elif defined(RG_TARGET_SDL2)
      while (task->msgWaiting < 1)
-@@ -681,7 +720,7 @@ bool rg_task_receive(rg_task_msg_t *out)
+@@ -681,7 +722,7 @@ bool rg_task_receive(rg_task_msg_t *out)
  size_t rg_task_messages_waiting(rg_task_t *task)
  {
      if (!task) task = rg_task_current();
@@ -613,7 +654,7 @@ index 9f077a6..23af09d 100644
      return uxQueueMessagesWaiting(task->queue);
  #elif defined(RG_TARGET_SDL2)
      return task->msgWaiting;
-@@ -695,7 +734,7 @@ size_t rg_task_messages_waiting(rg_task_t *task)
+@@ -695,7 +736,7 @@ size_t rg_task_messages_waiting(rg_task_t *task)
  
  void rg_task_delay(uint32_t ms)
  {
@@ -622,7 +663,7 @@ index 9f077a6..23af09d 100644
      vTaskDelay(pdMS_TO_TICKS(ms));
  #elif defined(RG_TARGET_SDL2)
      SDL_PumpEvents();
-@@ -705,8 +744,8 @@ void rg_task_delay(uint32_t ms)
+@@ -705,8 +746,8 @@ void rg_task_delay(uint32_t ms)
  
  void rg_task_yield(void)
  {
@@ -633,7 +674,7 @@ index 9f077a6..23af09d 100644
  #elif defined(RG_TARGET_SDL2)
      SDL_PumpEvents();
  #endif
-@@ -714,7 +753,7 @@ void rg_task_yield(void)
+@@ -714,7 +755,7 @@ void rg_task_yield(void)
  
  rg_mutex_t *rg_mutex_create(void)
  {
@@ -642,7 +683,7 @@ index 9f077a6..23af09d 100644
      return (rg_mutex_t *)xSemaphoreCreateMutex();
  #elif defined(RG_TARGET_SDL2)
      return (rg_mutex_t *)SDL_CreateMutex();
-@@ -724,7 +763,7 @@ rg_mutex_t *rg_mutex_create(void)
+@@ -724,7 +765,7 @@ rg_mutex_t *rg_mutex_create(void)
  void rg_mutex_free(rg_mutex_t *mutex)
  {
      if (!mutex) return;
@@ -651,7 +692,7 @@ index 9f077a6..23af09d 100644
      vSemaphoreDelete((QueueHandle_t)mutex);
  #elif defined(RG_TARGET_SDL2)
      SDL_DestroyMutex((SDL_mutex *)mutex);
-@@ -734,7 +773,7 @@ void rg_mutex_free(rg_mutex_t *mutex)
+@@ -734,7 +775,7 @@ void rg_mutex_free(rg_mutex_t *mutex)
  bool rg_mutex_give(rg_mutex_t *mutex)
  {
      RG_ASSERT_ARG(mutex);
@@ -660,7 +701,7 @@ index 9f077a6..23af09d 100644
      return xSemaphoreGive((QueueHandle_t)mutex) == pdPASS;
  #elif defined(RG_TARGET_SDL2)
      return SDL_UnlockMutex((SDL_mutex *)mutex) == 0;
-@@ -744,7 +783,7 @@ bool rg_mutex_give(rg_mutex_t *mutex)
+@@ -744,7 +785,7 @@ bool rg_mutex_give(rg_mutex_t *mutex)
  bool rg_mutex_take(rg_mutex_t *mutex, int timeoutMS)
  {
      RG_ASSERT_ARG(mutex);
@@ -669,7 +710,7 @@ index 9f077a6..23af09d 100644
      int timeout = timeoutMS >= 0 ? pdMS_TO_TICKS(timeoutMS) : portMAX_DELAY;
      return xSemaphoreTake((QueueHandle_t)mutex, timeout) == pdPASS;
  #elif defined(RG_TARGET_SDL2)
-@@ -842,6 +881,8 @@ IRAM_ATTR int64_t rg_system_timer(void)
+@@ -842,6 +883,8 @@ IRAM_ATTR int64_t rg_system_timer(void)
  {
  #if defined(ESP_PLATFORM)
      return esp_timer_get_time();
@@ -678,7 +719,7 @@ index 9f077a6..23af09d 100644
  #elif defined(RG_TARGET_SDL2)
      return (SDL_GetPerformanceCounter() * 1000000.f) / SDL_GetPerformanceFrequency();
  #endif
-@@ -901,6 +942,9 @@ void rg_system_restart(void)
+@@ -901,6 +944,9 @@ void rg_system_restart(void)
      shutdown_cleanup();
  #ifdef ESP_PLATFORM
      esp_restart();
@@ -688,7 +729,7 @@ index 9f077a6..23af09d 100644
  #else
      exit(1);
  #endif
-@@ -916,16 +960,22 @@ void rg_system_switch_app(const char *partition, const char *name, const char *a
+@@ -916,16 +962,22 @@ void rg_system_switch_app(const char *partition, const char *name, const char *a
  {
      RG_LOGI("Switching to app %s (%s)", partition ?: "-", name ?: "-");
  
@@ -711,7 +752,7 @@ index 9f077a6..23af09d 100644
  #elif defined(RG_TARGET_SDL2)
      char exe[strlen(app) + 5];
      sprintf(exe, "%s.exe", app);
-@@ -939,6 +989,9 @@ void rg_system_panic(const char *context, const char *message)
+@@ -939,6 +991,9 @@ void rg_system_panic(const char *context, const char *message)
  {
      // Call begin_panic_trace first, it will normalize context and message for us
      begin_panic_trace(context, message);
@@ -721,7 +762,7 @@ index 9f077a6..23af09d 100644
      // Avoid using printf functions in case we're crashing because of a busted stack
      fputs("\n*** RG_PANIC() CALLED IN '", stdout);
      fputs(panicTrace.context, stdout);
-@@ -964,6 +1017,7 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
+@@ -964,6 +1019,7 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
      }
  
      len += vsnprintf(buffer + len, sizeof(buffer) - len, format, va);
@@ -729,7 +770,7 @@ index 9f077a6..23af09d 100644
  
      // Append a newline if needed only when possible
      if (len > 0 && buffer[len - 1] != '\n')
-@@ -989,7 +1043,11 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
+@@ -989,7 +1045,11 @@ void rg_system_vlog(int level, const char *context, const char *format, va_list
          else
      #endif
          {
@@ -741,7 +782,7 @@ index 9f077a6..23af09d 100644
          }
      #ifdef RG_TARGET_SDL2
          fflush(stdout);
-@@ -1260,7 +1318,7 @@ static void emu_update_save_slot(uint8_t slot)
+@@ -1260,7 +1320,7 @@ static void emu_update_save_slot(uint8_t slot)
      if (slot != last_written)
      {
          char *filename = rg_emu_get_path(RG_PATH_SAVE_STATE + 0xFF, app.romPath);
@@ -750,7 +791,7 @@ index 9f077a6..23af09d 100644
              last_written = slot;
          free(filename);
      }
-@@ -1293,7 +1351,12 @@ bool rg_emu_load_state(uint8_t slot)
+@@ -1293,7 +1353,12 @@ bool rg_emu_load_state(uint8_t slot)
  
      rg_gui_draw_hourglass();
  
@@ -764,7 +805,7 @@ index 9f077a6..23af09d 100644
      {
          RG_LOGE("Load failed!\n");
      }
-@@ -1307,6 +1370,14 @@ bool rg_emu_load_state(uint8_t slot)
+@@ -1307,6 +1372,14 @@ bool rg_emu_load_state(uint8_t slot)
      return success;
  }
  
@@ -779,7 +820,7 @@ index 9f077a6..23af09d 100644
  bool rg_emu_save_state(uint8_t slot)
  {
      if (!app.romPath || !app.handlers.saveState)
-@@ -1316,7 +1387,6 @@ bool rg_emu_save_state(uint8_t slot)
+@@ -1316,7 +1389,6 @@ bool rg_emu_save_state(uint8_t slot)
      }
  
      char *filename = rg_emu_get_path(RG_PATH_SAVE_STATE + slot, app.romPath);
@@ -787,7 +828,7 @@ index 9f077a6..23af09d 100644
      bool success = false;
  
      RG_LOGI("Saving state to '%s'.\n", filename);
-@@ -1329,6 +1399,10 @@ bool rg_emu_save_state(uint8_t slot)
+@@ -1329,6 +1401,10 @@ bool rg_emu_save_state(uint8_t slot)
          RG_LOGE("Unable to create dir, save might fail...\n");
      }
  
@@ -798,7 +839,7 @@ index 9f077a6..23af09d 100644
      #define tempname(ext) strcat(strcpy(tempname, filename), ext)
  
      if ((*app.handlers.saveState)(tempname(".new")))
-@@ -1344,9 +1418,15 @@ bool rg_emu_save_state(uint8_t slot)
+@@ -1344,9 +1420,15 @@ bool rg_emu_save_state(uint8_t slot)
  
      if (!success)
      {
@@ -816,7 +857,7 @@ index 9f077a6..23af09d 100644
          rg_gui_alert("Save failed", NULL);
      }
      else
-@@ -1358,7 +1438,6 @@ bool rg_emu_save_state(uint8_t slot)
+@@ -1358,7 +1440,6 @@ bool rg_emu_save_state(uint8_t slot)
          emu_update_save_slot(slot);
      }
  
@@ -824,7 +865,7 @@ index 9f077a6..23af09d 100644
      free(filename);
  
      rg_storage_commit();
-@@ -1411,7 +1490,12 @@ rg_emu_states_t *rg_emu_get_states(const char *romPath, size_t slots)
+@@ -1411,7 +1492,12 @@ rg_emu_states_t *rg_emu_get_states(const char *romPath, size_t slots)
          rg_emu_slot_t *slot = &result->slots[i];
          char *preview = rg_emu_get_path(RG_PATH_SCREENSHOT + i, romPath);
          char *file = rg_emu_get_path(RG_PATH_SAVE_STATE + i, romPath);
@@ -1229,7 +1270,7 @@ index a9e4383..58e2072 100644
     MESSAGE_INFO("state_save: Game saved!\n");
  
 diff --git a/retro-core/main/main_gbc.c b/retro-core/main/main_gbc.c
-index c41d282..a26ecd9 100644
+index c41d282..c24b37f 100644
 --- a/retro-core/main/main_gbc.c
 +++ b/retro-core/main/main_gbc.c
 @@ -1,3 +1,7 @@
@@ -1284,8 +1325,13 @@ index c41d282..a26ecd9 100644
      }
  
      // Load BIOS
-@@ -317,6 +334,10 @@ void gbc_main(void)
+@@ -315,16 +332,27 @@ void gbc_main(void)
+     uint32_t joystick_old = -1;
+     uint32_t joystick = 0;
  
++#ifdef RG_TARGET_BOX86
++    uint8_t turbo_phase[2] = {0};
++#endif
      while (true)
      {
 +#ifdef RG_TARGET_BOX86
@@ -1293,9 +1339,12 @@ index c41d282..a26ecd9 100644
 +            break;
 +#endif
          joystick = rg_input_read_gamepad();
++#ifdef RG_TARGET_BOX86
++        joystick = box86_retro_turbo_buttons(joystick, turbo_phase);
++#endif
  
          if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
-@@ -324,7 +345,8 @@ void gbc_main(void)
+         {
              if (joystick & RG_KEY_MENU)
              {
                  if (gnuboy_sram_dirty()) // save in case the user quits
@@ -1305,7 +1354,7 @@ index c41d282..a26ecd9 100644
                  rg_gui_game_menu();
              }
              else
-@@ -368,7 +390,8 @@ void gbc_main(void)
+@@ -368,7 +396,8 @@ void gbc_main(void)
              }
              else if (--autoSaveSRAM_Timer == 0)
              {
@@ -1315,7 +1364,7 @@ index c41d282..a26ecd9 100644
              }
          }
  
-@@ -390,4 +413,28 @@ void gbc_main(void)
+@@ -390,4 +419,28 @@ void gbc_main(void)
              skipFrames--;
          }
      }
@@ -1345,7 +1394,7 @@ index c41d282..a26ecd9 100644
 +#endif
  }
 diff --git a/retro-core/main/main_nes.c b/retro-core/main/main_nes.c
-index 4ea1c6c..ff9b0ba 100644
+index 4ea1c6c..53dfc28 100644
 --- a/retro-core/main/main_nes.c
 +++ b/retro-core/main/main_nes.c
 @@ -1,3 +1,6 @@
@@ -1399,8 +1448,13 @@ index 4ea1c6c..ff9b0ba 100644
  
      nes->blit_func = blit_screen;
  
-@@ -261,6 +275,10 @@ void nes_main(void)
+@@ -259,9 +273,19 @@ void nes_main(void)
  
+     int skipFrames = 0;
+ 
++#ifdef RG_TARGET_BOX86
++    uint8_t turbo_phase[2] = {0};
++#endif
      while (true)
      {
 +#ifdef RG_TARGET_BOX86
@@ -1408,9 +1462,13 @@ index 4ea1c6c..ff9b0ba 100644
 +            break;
 +#endif
          uint32_t joystick = rg_input_read_gamepad();
++#ifdef RG_TARGET_BOX86
++        joystick = box86_retro_turbo_buttons(joystick, turbo_phase);
++#endif
  
          if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
-@@ -318,5 +336,20 @@ void nes_main(void)
+         {
+@@ -318,5 +342,20 @@ void nes_main(void)
          }
      }
  

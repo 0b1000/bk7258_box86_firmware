@@ -80,3 +80,30 @@ void box86_retro_run(void)
 {
     box86_launcher_main();
 }
+
+void box86_retro_apply_touch_layout(void)
+{
+    box86_touch_direction_t direction =
+        rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_TOUCH_DIRECTION, BOX86_TOUCH_DPAD) ==
+        BOX86_TOUCH_JOYSTICK ? BOX86_TOUCH_JOYSTICK : BOX86_TOUCH_DPAD;
+    box86_touch_actions_t actions =
+        rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_TOUCH_ACTIONS, BOX86_TOUCH_AB) ==
+        BOX86_TOUCH_ABXY ? BOX86_TOUCH_ABXY : BOX86_TOUCH_AB;
+    box86_input_set_touch_layout(direction, actions);
+}
+
+uint32_t box86_retro_turbo_buttons(uint32_t keys, uint8_t phase[2])
+{
+    const uint32_t turbo[] = {RG_KEY_X, RG_KEY_Y};
+    const uint32_t actions[] = {RG_KEY_B, RG_KEY_A};
+    for (size_t i = 0; i < RG_COUNT(turbo); ++i) {
+        if (keys & turbo[i]) {
+            if (phase[i] < 2)
+                keys |= actions[i];
+            phase[i] = (phase[i] + 1) % 4;
+        } else {
+            phase[i] = 0;
+        }
+    }
+    return keys & ~(RG_KEY_X | RG_KEY_Y);
+}

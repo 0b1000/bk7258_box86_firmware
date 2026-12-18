@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define BOX86_TOUCH_MAX_CONTACTS 5
+#define BOX86_TOUCH_TRACK_IDS 15
 
 typedef struct {
     uint16_t x;
@@ -13,6 +14,7 @@ typedef struct {
 
 typedef void (*box86_touch_callback_t)(const box86_touch_point_t *points, size_t count);
 
-/* The callback receives the active contacts in the current frame, in LCD pixels. */
+/* A non-NULL frame contains the active contacts in LCD pixels, including an
+ * empty frame after release. NULL cancels all contacts when tracking is lost. */
 int box86_touch_open(unsigned width, unsigned height, box86_touch_callback_t callback);
 void box86_touch_close(void);

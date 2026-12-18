@@ -9,6 +9,7 @@
 
 #define VERTICAL_KEYS (RG_KEY_UP | RG_KEY_DOWN)
 #define HORIZONTAL_KEYS (RG_KEY_LEFT | RG_KEY_RIGHT)
+#define DIRECTION_KEYS (VERTICAL_KEYS | HORIZONTAL_KEYS)
 
 typedef struct {
     uint16_t x;
@@ -16,26 +17,77 @@ typedef struct {
     uint16_t width;
     uint16_t height;
     uint32_t key;
-    const char *label;
 } virtual_key_t;
 
-/* Diagonal zones belong to both adjacent directions. */
-static const virtual_key_t keys[] = {
-    { 12, 350, 40, 40, RG_KEY_UP | RG_KEY_LEFT, NULL },
-    { 54, 350, 40, 40, RG_KEY_UP, "UP" },
-    { 96, 350, 40, 40, RG_KEY_UP | RG_KEY_RIGHT, NULL },
-    { 12, 392, 40, 40, RG_KEY_LEFT, "L" },
-    { 96, 392, 40, 40, RG_KEY_RIGHT, "R" },
-    { 12, 434, 40, 40, RG_KEY_DOWN | RG_KEY_LEFT, NULL },
-    { 54, 434, 40, 40, RG_KEY_DOWN, "DN" },
-    { 96, 434, 40, 40, RG_KEY_DOWN | RG_KEY_RIGHT, NULL },
-    { 145, 431, 79, 43, RG_KEY_SELECT, "SEL" },
-    { 229, 431, 79, 43, RG_KEY_START, "START" },
-    { 179, 350, 95, 39, RG_KEY_MENU, "MENU" },
-    { 324, 400, 67, 72, RG_KEY_B, "B" },
-    { 400, 382, 69, 72, RG_KEY_A, "A" },
+enum {
+    PAD_X = 12,
+    PAD_Y = 350,
+    PAD_EDGE = 40,
+    PAD_STEP = 42,
+    SYSTEM_KEY_WIDTH = 80,
+    SYSTEM_KEY_GAP = 4,
+    SYSTEM_KEY_Y = 431,
+    SYSTEM_KEY_HEIGHT = 43,
+    MENU_KEY_WIDTH = 96,
+    MENU_KEY_Y = 350,
+    MENU_KEY_HEIGHT = 39,
+    SYSTEM_CAP_HEIGHT = 28,
+    ACTION_AB_RADIUS = 26,
+    CONTROL_PAD_SIZE = BOX86_INPUT_HEIGHT - BOX86_INPUT_OVERLAY_Y,
+    DPAD_CENTER_X = CONTROL_PAD_SIZE / 2,
+    ACTION_PAD_X = BOX86_INPUT_WIDTH - CONTROL_PAD_SIZE,
+    ACTION_CENTER_X = ACTION_PAD_X + CONTROL_PAD_SIZE / 2,
+    CONTROL_PAD_CENTER_Y = BOX86_INPUT_OVERLAY_Y + CONTROL_PAD_SIZE / 2,
+    ACTION_DIAMOND_OFFSET = 36,
+    STICK_CENTER_X = PAD_X + PAD_STEP + PAD_EDGE / 2,
+    STICK_CENTER_Y = PAD_Y + PAD_STEP + PAD_EDGE / 2,
+    STICK_BASE_RADIUS = 58,
+    STICK_DEAD_ZONE = 10,
+    STICK_TRAVEL = 27,
+    NO_TOUCH_CONTACT = BOX86_TOUCH_TRACK_IDS,
 };
-static const virtual_key_t show_key = { 431, 443, 45, 34, 0, "KEY" };
+
+static const virtual_key_t direction_keys[] = {
+    { PAD_X + PAD_STEP, PAD_Y, PAD_EDGE, PAD_EDGE, RG_KEY_UP },
+    { PAD_X, PAD_Y + PAD_STEP, PAD_EDGE, PAD_EDGE, RG_KEY_LEFT },
+    { PAD_X + 2 * PAD_STEP, PAD_Y + PAD_STEP, PAD_EDGE, PAD_EDGE, RG_KEY_RIGHT },
+    { PAD_X + PAD_STEP, PAD_Y + 2 * PAD_STEP, PAD_EDGE, PAD_EDGE, RG_KEY_DOWN },
+};
+static const virtual_key_t direction_pad = {
+    0, BOX86_INPUT_OVERLAY_Y, CONTROL_PAD_SIZE, CONTROL_PAD_SIZE, 0,
+};
+static const virtual_key_t system_keys[] = {
+    { (BOX86_INPUT_WIDTH - SYSTEM_KEY_GAP) / 2 - SYSTEM_KEY_WIDTH,
+      SYSTEM_KEY_Y, SYSTEM_KEY_WIDTH, SYSTEM_KEY_HEIGHT, RG_KEY_SELECT },
+    { (BOX86_INPUT_WIDTH + SYSTEM_KEY_GAP) / 2,
+      SYSTEM_KEY_Y, SYSTEM_KEY_WIDTH, SYSTEM_KEY_HEIGHT, RG_KEY_START },
+    { (BOX86_INPUT_WIDTH - MENU_KEY_WIDTH) / 2,
+      MENU_KEY_Y, MENU_KEY_WIDTH, MENU_KEY_HEIGHT, RG_KEY_MENU },
+};
+static const virtual_key_t action_pad = {
+    ACTION_PAD_X, BOX86_INPUT_OVERLAY_Y, CONTROL_PAD_SIZE, CONTROL_PAD_SIZE, 0,
+};
+static const virtual_key_t show_key = { 431, 443, 45, 34, 0 };
+
+typedef struct {
+    int x;
+    int y;
+    uint32_t key;
+} action_key_t;
+
+static const action_key_t action_keys_ab[] = {
+    { ACTION_CENTER_X - 22,
+      SYSTEM_KEY_Y + SYSTEM_KEY_HEIGHT / 2 + SYSTEM_CAP_HEIGHT / 2 - ACTION_AB_RADIUS, RG_KEY_A },
+    { ACTION_CENTER_X + 34,
+      MENU_KEY_Y + MENU_KEY_HEIGHT / 2 - SYSTEM_CAP_HEIGHT / 2 + ACTION_AB_RADIUS, RG_KEY_B },
+};
+
+static const action_key_t action_keys_abxy[] = {
+    { ACTION_CENTER_X, CONTROL_PAD_CENTER_Y + ACTION_DIAMOND_OFFSET, RG_KEY_A },
+    { ACTION_CENTER_X + ACTION_DIAMOND_OFFSET, CONTROL_PAD_CENTER_Y, RG_KEY_B },
+    { ACTION_CENTER_X - ACTION_DIAMOND_OFFSET, CONTROL_PAD_CENTER_Y, RG_KEY_X },
+    { ACTION_CENTER_X, CONTROL_PAD_CENTER_Y - ACTION_DIAMOND_OFFSET, RG_KEY_Y },
+};
 
 typedef struct {
     uint32_t held;
@@ -44,6 +96,14 @@ typedef struct {
 
 static beken_mutex_t input_lock;
 static input_state_t touch;
+static uint16_t direction_capture;
+static uint8_t last_direction[BOX86_TOUCH_TRACK_IDS];
+static uint8_t dpad_contact = NO_TOUCH_CONTACT;
+static box86_touch_direction_t touch_direction = BOX86_TOUCH_DPAD;
+static box86_touch_actions_t touch_actions = BOX86_TOUCH_AB;
+static uint8_t stick_contact = NO_TOUCH_CONTACT;
+static int8_t stick_x;
+static int8_t stick_y;
 static bool playing;
 static bool overlay = true;
 static bool touch_down;
@@ -55,36 +115,218 @@ static bool contains(const virtual_key_t *key, const box86_touch_point_t *point)
            point->y >= key->y && point->y < key->y + key->height;
 }
 
+static int magnitude(int value)
+{
+    return value < 0 ? -value : value;
+}
+
+static uint32_t direction_at(int dx, int dy)
+{
+    int ax = magnitude(dx);
+    int ay = magnitude(dy);
+    uint32_t result = 0;
+
+    /* tan(22.5°) ≈ 106/256. Diagonal sectors press both axes. */
+    if (ax * 256 > ay * 106) {
+        result |= dx < 0 ? RG_KEY_LEFT : RG_KEY_RIGHT;
+    }
+    if (ay * 256 > ax * 106) {
+        result |= dy < 0 ? RG_KEY_UP : RG_KEY_DOWN;
+    }
+    return result;
+}
+
+static uint32_t action_at(int x, int y, box86_touch_actions_t actions)
+{
+    int dx = x - ACTION_CENTER_X;
+    int dy = y - CONTROL_PAD_CENTER_Y;
+    if (actions == BOX86_TOUCH_AB) {
+        return dy >= dx ? RG_KEY_A : RG_KEY_B;
+    }
+    if (magnitude(dy) >= magnitude(dx)) {
+        return dy >= 0 ? RG_KEY_A : RG_KEY_Y;
+    }
+    return dx >= 0 ? RG_KEY_B : RG_KEY_X;
+}
+
+static uint32_t stick_at(const box86_touch_point_t *point)
+{
+    int dx = point->x - STICK_CENTER_X;
+    int dy = point->y - STICK_CENTER_Y;
+    int ax = magnitude(dx);
+    int ay = magnitude(dy);
+    if (stick_contact == NO_TOUCH_CONTACT) {
+        if (ax > STICK_BASE_RADIUS || ay > STICK_BASE_RADIUS ||
+            dx * dx + dy * dy > STICK_BASE_RADIUS * STICK_BASE_RADIUS) {
+            return 0;
+        }
+        stick_contact = point->id;
+    }
+    if (stick_contact != point->id) {
+        return 0;
+    }
+    if (ax <= STICK_DEAD_ZONE && ay <= STICK_DEAD_ZONE &&
+        dx * dx + dy * dy <= STICK_DEAD_ZONE * STICK_DEAD_ZONE) {
+        stick_x = 0;
+        stick_y = 0;
+        return 0;
+    }
+
+    int major = ax > ay ? ax : ay;
+    int minor = ax > ay ? ay : ax;
+    int radius = major + (minor * 7 + 8) / 16;
+    stick_x = radius <= STICK_TRAVEL ? dx : dx * STICK_TRAVEL / radius;
+    stick_y = radius <= STICK_TRAVEL ? dy : dy * STICK_TRAVEL / radius;
+
+    return direction_at(dx, dy);
+}
+
+static uint32_t hit_key(const virtual_key_t *keys, size_t count, const box86_touch_point_t *point)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (contains(&keys[i], point)) {
+            return keys[i].key;
+        }
+    }
+    return 0;
+}
+
+static uint32_t touch_key(const box86_touch_point_t *point, uint16_t id_bit)
+{
+    if (touch_direction == BOX86_TOUCH_JOYSTICK) {
+        uint32_t direction = stick_at(point);
+        if (stick_contact == point->id) {
+            return direction;
+        }
+    } else {
+        if (contains(&direction_pad, point)) {
+            int dx = point->x - DPAD_CENTER_X;
+            int dy = point->y - CONTROL_PAD_CENTER_Y;
+            last_direction[point->id] = direction_at(dx, dy);
+            direction_capture |= id_bit;
+        }
+        if (direction_capture & id_bit) {
+            return last_direction[point->id];
+        }
+    }
+    if (contains(&action_pad, point)) {
+        return action_at(point->x, point->y, touch_actions);
+    }
+    return hit_key(system_keys, sizeof(system_keys) / sizeof(system_keys[0]), point);
+}
+
+static void cancel_touch(void)
+{
+    touch = (input_state_t){0};
+    direction_capture = 0;
+    dpad_contact = NO_TOUCH_CONTACT;
+    stick_contact = NO_TOUCH_CONTACT;
+    stick_x = 0;
+    stick_y = 0;
+    wait_for_release = touch_down;
+}
+
+void box86_input_set_touch_layout(box86_touch_direction_t direction, box86_touch_actions_t actions)
+{
+    if (direction != BOX86_TOUCH_JOYSTICK) {
+        direction = BOX86_TOUCH_DPAD;
+    }
+    if (actions != BOX86_TOUCH_ABXY) {
+        actions = BOX86_TOUCH_AB;
+    }
+
+    if (input_lock) {
+        rtos_lock_mutex(&input_lock);
+    }
+    bool changed = touch_direction != direction || touch_actions != actions;
+    if (changed) {
+        touch_direction = direction;
+        touch_actions = actions;
+        cancel_touch();
+    }
+    if (input_lock) {
+        rtos_unlock_mutex(&input_lock);
+        if (changed) {
+            box86_display_refresh();
+        }
+    }
+}
+
 static void submit_touch(const box86_touch_point_t *points, size_t count)
 {
     rtos_lock_mutex(&input_lock);
     uint32_t previous = touch.held;
     bool old_overlay = overlay;
-    touch_down = count != 0;
-    if (!touch_down) {
-        wait_for_release = false;
+    int8_t previous_stick_x = stick_x;
+    int8_t previous_stick_y = stick_y;
+    if (!points) {
+        /* A failed read cannot establish that a held finger has lifted. */
+        cancel_touch();
+    } else {
+        touch_down = count != 0;
+        if (!touch_down) {
+            wait_for_release = false;
+        }
+        if (stick_contact != NO_TOUCH_CONTACT) {
+            size_t i = 0;
+            while (i < count && points[i].id != stick_contact) {
+                ++i;
+            }
+            if (i == count) {
+                stick_contact = NO_TOUCH_CONTACT;
+                stick_x = 0;
+                stick_y = 0;
+            }
+        }
     }
 
+    uint16_t present = 0;
     uint32_t held = 0;
-    for (size_t i = 0; !wait_for_release && i < count; ++i) {
+    uint8_t first_direction = NO_TOUCH_CONTACT;
+    for (size_t i = 0; points && !wait_for_release && i < count; ++i) {
+        const box86_touch_point_t *point = &points[i];
+        if (point->id >= BOX86_TOUCH_TRACK_IDS) {
+            continue;
+        }
+        uint16_t id_bit = (uint16_t)(1U << point->id);
+        if (present & id_bit) {
+            continue;
+        }
+        present |= id_bit;
+
         if (!overlay && contains(&show_key, &points[i])) {
             overlay = true;
             wait_for_release = true;
             held = 0;
             break;
         }
-        if (!overlay) {
-            continue;
-        }
-        for (size_t j = 0; j < sizeof(keys) / sizeof(keys[0]); ++j) {
-            if (contains(&keys[j], &points[i])) {
-                held |= keys[j].key;
+        if (overlay) {
+            uint32_t key = touch_key(point, id_bit);
+            if (direction_capture & id_bit) {
+                if (first_direction == NO_TOUCH_CONTACT) {
+                    first_direction = point->id;
+                }
+            } else {
+                held |= key;
             }
         }
     }
+    direction_capture &= present;
+    /* Keep the captured finger even if the controller reorders the contacts. */
+    if (dpad_contact == NO_TOUCH_CONTACT || !(direction_capture & (1U << dpad_contact))) {
+        dpad_contact = first_direction;
+    }
+    if (dpad_contact != NO_TOUCH_CONTACT) {
+        uint32_t direction = last_direction[dpad_contact];
+        if (direction != (previous & DIRECTION_KEYS)) {
+            touch.pressed &= ~DIRECTION_KEYS;
+        }
+        held |= direction;
+    }
     touch.pressed |= held & ~touch.held;
     touch.held = held;
-    bool changed = held != previous || old_overlay != overlay;
+    bool changed = held != previous || old_overlay != overlay ||
+                   stick_x != previous_stick_x || stick_y != previous_stick_y;
     rtos_unlock_mutex(&input_lock);
     if (changed) {
         box86_display_refresh();
@@ -144,8 +386,7 @@ void box86_input_set_game_mode(bool game)
     bool changed = playing != game;
     if (changed) {
         playing = game;
-        touch = (input_state_t){0};
-        wait_for_release = touch_down;
+        cancel_touch();
         if (!playing) {
             overlay = true;
         }
@@ -166,8 +407,7 @@ void box86_input_set_overlay_visible(bool visible)
     bool changed = overlay != visible;
     if (changed) {
         overlay = visible;
-        touch = (input_state_t){0};
-        wait_for_release = touch_down;
+        cancel_touch();
     }
     rtos_unlock_mutex(&input_lock);
     if (changed) {
@@ -187,64 +427,283 @@ bool box86_input_overlay_visible(void)
     return visible;
 }
 
-/* 3 x 5 bitmap font for the virtual key labels. */
-static uint16_t glyph(char c)
+#define RGB565(rgb) ((uint16_t)((((rgb) >> 8) & 0xf800u) | \
+                                (((rgb) >> 5) & 0x07e0u) | (((rgb) >> 3) & 0x001fu)))
+#define PANEL RGB565(0x202832)
+#define SHADOW RGB565(0x10151b)
+#define INK RGB565(0xeee9da)
+#define ACTIVE_INK RGB565(0x232629)
+
+typedef struct {
+    uint8_t width;
+    uint8_t height;
+    const uint8_t *pixels;
+} mask_t;
+
+typedef struct {
+    uint8_t solid_x;
+    uint32_t coverage;
+} corner_row_t;
+
+#include "box86_input_masks.h"
+
+static void fill_span(uint16_t *pixels, unsigned width, uint16_t color)
 {
-    switch (c) {
-    case 'A': return 07557;
-    case 'B': return 06565;
-    case 'D': return 06556;
-    case 'E': return 07467;
-    case 'K': return 05565;
-    case 'L': return 04447;
-    case 'M': return 05755;
-    case 'N': return 05775;
-    case 'P': return 07564;
-    case 'R': return 07565;
-    case 'S': return 07437;
-    case 'T': return 07222;
-    case 'U': return 05557;
-    case 'Y': return 05522;
-    default: return 0;
+    for (unsigned x = 0; x < width; ++x) {
+        pixels[x] = color;
     }
 }
 
 static void fill(uint16_t *buffer, unsigned stride, unsigned x, unsigned y,
                  unsigned width, unsigned height, uint16_t color)
 {
-    for (unsigned row = y; row < y + height; ++row) {
-        for (unsigned column = x; column < x + width; ++column) {
-            buffer[row * stride + column] = color;
+    uint16_t *row = buffer + y * stride + x;
+    for (unsigned i = 0; i < height; ++i, row += stride) {
+        fill_span(row, width, color);
+    }
+}
+
+static uint16_t blend(uint16_t background, uint16_t color, unsigned coverage)
+{
+    unsigned inverse = 16 - coverage;
+    unsigned red = ((background >> 11) * inverse + (color >> 11) * coverage + 8) >> 4;
+    unsigned green = (((background >> 5) & 63) * inverse + ((color >> 5) & 63) * coverage + 8) >> 4;
+    unsigned blue = ((background & 31) * inverse + (color & 31) * coverage + 8) >> 4;
+    return (uint16_t)((red << 11) | (green << 5) | blue);
+}
+
+static void rounded_row(uint16_t *row, unsigned width, const corner_row_t *corner,
+                        uint16_t color)
+{
+    unsigned inset = corner->solid_x;
+    fill_span(row + inset, width - 2 * inset, color);
+
+    uint32_t coverage = corner->coverage;
+    while (coverage != 0) {
+        --inset;
+        unsigned alpha = coverage & 15;
+        if (alpha != 0) {
+            unsigned right = width - 1 - inset;
+            row[inset] = blend(row[inset], color, alpha);
+            row[right] = blend(row[right], color, alpha);
+        }
+        coverage >>= 4;
+    }
+}
+
+/* Fill the center at full coverage and blend just the curved edge. */
+static void rounded(uint16_t *buffer, unsigned stride, unsigned x, unsigned y,
+                    unsigned width, unsigned height, const corner_row_t *corners,
+                    unsigned radius, uint16_t color)
+{
+    uint16_t *top = buffer + y * stride + x;
+    uint16_t *bottom = top + (height - 1) * stride;
+    for (unsigned i = 0; i < radius; ++i, top += stride, bottom -= stride) {
+        rounded_row(top, width, &corners[i], color);
+        rounded_row(bottom, width, &corners[i], color);
+    }
+    if (height > 2 * radius) {
+        fill(buffer, stride, x, y + radius, width, height - 2 * radius, color);
+    }
+}
+
+enum {
+    MASK_FLIP_X = 1U << 0,
+    MASK_FLIP_Y = 1U << 1,
+    MASK_TRANSPOSE = 1U << 2,
+};
+
+static void draw_mask(uint16_t *buffer, unsigned stride, unsigned cx, unsigned cy,
+                      const mask_t *mask, uint16_t background, uint16_t ink, unsigned transform)
+{
+    bool transpose = (transform & MASK_TRANSPOSE) != 0;
+    unsigned width = transpose ? mask->height : mask->width;
+    unsigned height = transpose ? mask->width : mask->height;
+    uint16_t *row = buffer + (cy - height / 2) * stride + cx - width / 2;
+    const uint8_t *coverage = mask->pixels;
+    int dx = transpose ? (int)stride : 1;
+    int dy = transpose ? 1 : (int)stride;
+
+    if (transform & MASK_FLIP_X) {
+        row += width - 1;
+        if (transpose) {
+            dy = -dy;
+        } else {
+            dx = -dx;
+        }
+    }
+    if (transform & MASK_FLIP_Y) {
+        row += (height - 1) * stride;
+        if (transpose) {
+            dx = -dx;
+        } else {
+            dy = -dy;
+        }
+    }
+
+    /* Each icon sits on a uniform face, so all blends share one small palette. */
+    uint16_t shades[17];
+    for (unsigned i = 1; i < 16; ++i) {
+        shades[i] = blend(background, ink, i);
+    }
+    shades[16] = ink;
+    for (unsigned y = 0; y < mask->height; ++y, row += dy) {
+        for (unsigned x = 0; x < mask->width; ++x) {
+            unsigned alpha = *coverage++;
+            if (alpha != 0) {
+                row[(int)x * dx] = shades[alpha];
+            }
         }
     }
 }
 
-static void draw_key(uint16_t *buffer, unsigned stride, const virtual_key_t *key,
-                     uint32_t held)
+static void draw_direction(uint16_t *buffer, unsigned stride, const virtual_key_t *key,
+                           bool down)
 {
-    bool down = key->key && (held & key->key) == key->key;
-    fill(buffer, stride, key->x, key->y, key->width, key->height, 0x39e7);
-    fill(buffer, stride, key->x + 2, key->y + 2, key->width - 4, key->height - 4,
-         down ? 0x05b7 : 0x18e5);
-    if (!key->label) {
-        return;
+    unsigned cx = key->x + key->width / 2;
+    unsigned cy = key->y + key->height / 2;
+    rounded(buffer, stride, key->x + 1, key->y + 2, key->width - 2, key->height - 3,
+            corner_8, 8, SHADOW);
+    unsigned y = key->y + (down ? 4 : 1);
+    rounded(buffer, stride, key->x + 1, y, key->width - 2, key->height - 5,
+            corner_8, 8, down ? RGB565(0xecc18a) : RGB565(0x65717a));
+    uint16_t face = down ? RGB565(0xdbab74) : RGB565(0x485461);
+    rounded(buffer, stride, key->x + 3, y + 2, key->width - 6, key->height - 9,
+            corner_6, 6, face);
+    unsigned transform = 0;
+    if (key->key & HORIZONTAL_KEYS) {
+        transform = MASK_TRANSPOSE | (key->key == RG_KEY_RIGHT ? MASK_FLIP_X : 0);
+    } else if (key->key == RG_KEY_DOWN) {
+        transform = MASK_FLIP_Y;
+    }
+    draw_mask(buffer, stride, cx, cy - (down ? 0 : 2), &direction_arrow, face,
+              down ? ACTIVE_INK : INK, transform);
+}
+
+static void draw_circle(uint16_t *buffer, unsigned stride, int x, int y,
+                        const corner_row_t *corners, unsigned radius, uint16_t color)
+{
+    rounded(buffer, stride, x - (int)radius, y - (int)radius,
+            radius * 2, radius * 2, corners, radius, color);
+}
+
+static void draw_stick(uint16_t *buffer, unsigned stride, int dx, int dy)
+{
+    draw_circle(buffer, stride, STICK_CENTER_X, STICK_CENTER_Y, corner_58, STICK_BASE_RADIUS,
+                RGB565(0x53616c));
+    draw_circle(buffer, stride, STICK_CENTER_X, STICK_CENTER_Y, corner_52, 52, RGB565(0x151e28));
+    int x = STICK_CENTER_X + dx;
+    int y = STICK_CENTER_Y + dy;
+    bool moved = dx || dy;
+    draw_circle(buffer, stride, x, y + 3, corner_29, 29, SHADOW);
+    draw_circle(buffer, stride, x, y, corner_29, 29,
+                moved ? RGB565(0xecc18a) : RGB565(0x7c8992));
+    draw_circle(buffer, stride, x, y, corner_26, 26,
+                moved ? RGB565(0xdbab74) : RGB565(0x4b5965));
+    draw_circle(buffer, stride, x, y, corner_22, 22,
+                moved ? RGB565(0xe0b682) : RGB565(0x53616e));
+}
+
+static void draw_action(uint16_t *buffer, unsigned stride, const action_key_t *button,
+                        uint32_t held, bool compact)
+{
+    uint16_t edge;
+    uint16_t face;
+    uint16_t active;
+    const mask_t *label;
+    switch (button->key) {
+    case RG_KEY_A:
+        edge = RGB565(0x82ab84);
+        face = RGB565(0x466a56);
+        active = RGB565(0xa5ce99);
+        label = &a_label;
+        break;
+    case RG_KEY_B:
+        edge = RGB565(0xbd7776);
+        face = RGB565(0x8c4853);
+        active = RGB565(0xe8a194);
+        label = &b_label;
+        break;
+    case RG_KEY_X:
+        edge = RGB565(0x839fc0);
+        face = RGB565(0x445f85);
+        active = RGB565(0x9bbce4);
+        label = &x_label;
+        break;
+    default:
+        edge = RGB565(0xbfa178);
+        face = RGB565(0x7c6344);
+        active = RGB565(0xe6c28a);
+        label = &y_label;
+        break;
     }
 
-    unsigned count = 0;
-    while (key->label[count]) {
-        ++count;
+    bool down = (button->key & held) != 0;
+    unsigned radius = compact ? 21 : ACTION_AB_RADIUS;
+    unsigned face_radius = compact ? 17 : 22;
+    unsigned shadow_offset = compact ? (down ? 1 : 3) : (down ? 0 : 1);
+    int face_y = button->y + (compact ? 1 : 0);
+    const corner_row_t *outline = compact ? corner_21 : corner_26;
+    const corner_row_t *inside = compact ? corner_17 : corner_22;
+    draw_circle(buffer, stride, button->x, button->y + shadow_offset, outline, radius, SHADOW);
+    draw_circle(buffer, stride, button->x, button->y, outline, radius, down ? INK : edge);
+    draw_circle(buffer, stride, button->x, face_y, inside, face_radius, down ? active : face);
+    draw_mask(buffer, stride, button->x, face_y, label, down ? active : face,
+              down ? ACTIVE_INK : INK, 0);
+}
+
+static void draw_system_key(uint16_t *buffer, unsigned stride, const virtual_key_t *key,
+                            bool down)
+{
+    unsigned cx = key->x + key->width / 2;
+    unsigned cy = key->y + key->height / 2;
+    unsigned x = key->x + 3;
+    unsigned y = cy - SYSTEM_CAP_HEIGHT / 2 + (down ? 2 : 0);
+    unsigned width = key->width - 6;
+    bool menu = key->key == RG_KEY_MENU;
+    uint16_t edge = menu ? RGB565(0xb79871) : RGB565(0x5f6a74);
+    uint16_t face = down ? RGB565(0xe7b783) : RGB565(0x35414e);
+    uint16_t ink = down ? ACTIVE_INK : (menu ? RGB565(0xf1c894) : INK);
+    const mask_t *label = &key_label;
+    switch (key->key) {
+    case RG_KEY_MENU:
+        label = &menu_label;
+        break;
+    case RG_KEY_START:
+        label = &start_label;
+        break;
+    case RG_KEY_SELECT:
+        label = &select_label;
+        break;
     }
-    unsigned x = key->x + (key->width - (count * 12 - 3)) / 2;
-    unsigned y = key->y + (key->height - 15) / 2;
-    for (unsigned i = 0; i < count; ++i) {
-        uint16_t bits = glyph(key->label[i]);
-        for (unsigned row = 0; row < 5; ++row) {
-            for (unsigned col = 0; col < 3; ++col) {
-                if (bits & (1U << (14 - row * 3 - col))) {
-                    fill(buffer, stride, x + i * 12 + col * 3, y + row * 3, 3, 3, 0xffff);
-                }
-            }
-        }
+
+    rounded(buffer, stride, x, cy - 11, width, SYSTEM_CAP_HEIGHT, corner_12, 12, SHADOW);
+    rounded(buffer, stride, x, y, width, SYSTEM_CAP_HEIGHT, corner_12, 12, down ? INK : edge);
+    rounded(buffer, stride, x + 2, y + 2, width - 4, SYSTEM_CAP_HEIGHT - 4, corner_10, 10, face);
+    if (menu) {
+        draw_mask(buffer, stride, cx - 28, y + SYSTEM_CAP_HEIGHT / 2, &menu_icon, face, ink, 0);
+    }
+    draw_mask(buffer, stride, cx + (menu ? 8 : 0), y + SYSTEM_CAP_HEIGHT / 2, label, face, ink, 0);
+}
+
+static void draw_action_pad(uint16_t *buffer, unsigned stride, uint32_t held,
+                            box86_touch_actions_t actions)
+{
+    bool compact = actions == BOX86_TOUCH_ABXY;
+    const action_key_t *keys = compact ? action_keys_abxy : action_keys_ab;
+    size_t count = compact ? sizeof(action_keys_abxy) / sizeof(action_keys_abxy[0])
+                           : sizeof(action_keys_ab) / sizeof(action_keys_ab[0]);
+
+    for (size_t i = 0; i < count; ++i) {
+        draw_action(buffer, stride, &keys[i], held, compact);
+    }
+}
+
+static void draw_dpad(uint16_t *buffer, unsigned stride, uint32_t held)
+{
+    for (size_t i = 0; i < sizeof(direction_keys) / sizeof(direction_keys[0]); ++i) {
+        uint32_t key = direction_keys[i].key;
+        draw_direction(buffer, stride, &direction_keys[i], (held & key) == key);
     }
 }
 
@@ -257,16 +716,29 @@ void box86_input_draw_overlay(uint16_t *buffer, unsigned stride)
     rtos_lock_mutex(&input_lock);
     bool visible = overlay;
     uint32_t held = touch.held;
+    box86_touch_direction_t direction = touch_direction;
+    box86_touch_actions_t actions = touch_actions;
+    int dx = stick_x;
+    int dy = stick_y;
     rtos_unlock_mutex(&input_lock);
 
     if (!visible) {
-        draw_key(buffer, stride, &show_key, 0);
+        draw_system_key(buffer, stride, &show_key, false);
         return;
     }
 
     fill(buffer, stride, 0, BOX86_INPUT_OVERLAY_Y, BOX86_INPUT_WIDTH,
-         BOX86_INPUT_HEIGHT - BOX86_INPUT_OVERLAY_Y, 0x0842);
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
-        draw_key(buffer, stride, &keys[i], held);
+         BOX86_INPUT_HEIGHT - BOX86_INPUT_OVERLAY_Y, PANEL);
+    draw_action_pad(buffer, stride, held, actions);
+    fill(buffer, stride, 0, BOX86_INPUT_OVERLAY_Y, BOX86_INPUT_WIDTH, 2, SHADOW);
+    fill(buffer, stride, 0, BOX86_INPUT_OVERLAY_Y + 2, BOX86_INPUT_WIDTH, 1,
+         RGB565(0x55616b));
+    if (direction == BOX86_TOUCH_JOYSTICK) {
+        draw_stick(buffer, stride, dx, dy);
+    } else {
+        draw_dpad(buffer, stride, held);
+    }
+    for (size_t i = 0; i < sizeof(system_keys) / sizeof(system_keys[0]); ++i) {
+        draw_system_key(buffer, stride, &system_keys[i], (held & system_keys[i].key) != 0);
     }
 }
