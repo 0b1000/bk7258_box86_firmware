@@ -9,12 +9,15 @@
 #include "lcd_backlight.h"
 #include "lcd_box86.h"
 #include "spinlock.h"
+#include "usb_display.h"
 #include "usb_osd.h"
 
 #define TAG "usb_panel"
 #define USB_PANEL_BUFFER_COUNT 4U
 #define USB_PANEL_LINK_ACTIVE 1U
 #define USB_PANEL_LINK_GENERATION_STEP 2U
+#define USB_PANEL_BUS_SAMPLE_MS 20U
+#define USB_PANEL_BUS_TIMEOUT_MS 250U
 
 struct panel_message {
     frame_buffer_t *frame;
@@ -136,6 +139,10 @@ static void panel_worker(beken_thread_arg_t arg)
     struct panel_message last_host = {0};
     frame_buffer_t *presented_host = NULL;
     uint32_t presented_state = 0;
+    uint32_t sampled_link_state = 0;
+    uint32_t last_bus_sample_ms = 0;
+    uint32_t last_bus_activity_ms = 0;
+    uint16_t last_bus_frame = 0;
 
     for (;;) {
         struct panel_message msg = {0};
@@ -160,6 +167,22 @@ static void panel_worker(beken_thread_arg_t arg)
         uint32_t state = usb_osd_state();
         bool menu_open = (state & USB_OSD_MENU_OPEN) != 0;
         bool link_active = (link_state & USB_PANEL_LINK_ACTIVE) != 0;
+        if (link_active) {
+            uint32_t now = rtos_get_time();
+            bool new_sample = sampled_link_state != link_state;
+            if (new_sample || now - last_bus_sample_ms >= USB_PANEL_BUS_SAMPLE_MS) {
+                /* The frame number advances with SOFs even when the host sends no pixels.
+                 * A physical unplug does not always produce a device interrupt. */
+                uint16_t bus_frame = usb_display_bus_frame();
+                if (new_sample || bus_frame != last_bus_frame) {
+                    last_bus_activity_ms = now;
+                    last_bus_frame = bus_frame;
+                }
+                last_bus_sample_ms = now;
+            }
+            link_active = now - last_bus_activity_ms < USB_PANEL_BUS_TIMEOUT_MS;
+        }
+        sampled_link_state = link_state;
         if (!menu_open) {
             state = link_active ? USB_OSD_WAITING_FOR_FRAME : 0;
         }

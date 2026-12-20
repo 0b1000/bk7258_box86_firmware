@@ -43,6 +43,8 @@
 #define MUSB_POWER_HSMODE (1u << 4)
 #define MUSB_INTRTX_OFFSET 0x02
 #define MUSB_INTRTXE_OFFSET 0x06
+#define MUSB_FRAME_OFFSET 0x0c
+#define MUSB_FRAME_MASK 0x07ffU
 #define MUSB_INDEX_OFFSET 0x0e
 #define MUSB_TXCSR_OFFSET 0x12
 #define MUSB_TXCSR_FLUSH (1U << 3)
@@ -258,6 +260,11 @@ static void usb_display_bulk_out(uint8_t ep, uint32_t nbytes)
     usbd_ep_start_read(ep, s_rx_chunk, sizeof(s_rx_chunk));
 }
 
+uint16_t usb_display_bus_frame(void)
+{
+    return *(volatile const uint16_t *)(SOC_USB_REG_BASE + MUSB_FRAME_OFFSET) & MUSB_FRAME_MASK;
+}
+
 static void usb_display_event(uint8_t event, void *arg)
 {
     switch (event) {
@@ -278,7 +285,6 @@ static void usb_display_event(uint8_t event, void *arg)
         usb_display_reset_frame();
         break;
     case USBD_EVENT_SUSPEND:
-        /* The BK7258 device driver reports a stopped bus as suspend. */
         usb_panel_set_link_active(false);
         break;
     case USBD_EVENT_RESUME:
