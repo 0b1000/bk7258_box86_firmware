@@ -399,7 +399,12 @@ static void slider(uint16_t *pixels, unsigned int y, const struct osd_mask *name
 void usb_osd_draw(uint16_t *pixels, uint32_t state)
 {
     if (!(state & USB_OSD_MENU_OPEN)) {
-        memset(pixels, 0, USB_PANEL_FRAME_SIZE);
+        const struct osd_mask *label = (state & USB_OSD_WAITING_FOR_FRAME) ?
+                                      &waiting_frame_mask : &disconnected_mask;
+        fill(pixels, 0, 0, USB_PANEL_WIDTH, USB_PANEL_HEIGHT, background);
+        draw_mask(pixels, (USB_PANEL_WIDTH - label->width) / 2U,
+                  (USB_PANEL_HEIGHT - label->height) / 2U,
+                  label, background, text_color);
         return;
     }
 

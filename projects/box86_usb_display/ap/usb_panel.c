@@ -13,12 +13,21 @@
 
 #define TAG "usb_panel"
 #define USB_PANEL_BUFFER_COUNT 4U
+#define USB_PANEL_LINK_ACTIVE 1U
+#define USB_PANEL_LINK_GENERATION_STEP 2U
+
+struct panel_message {
+    frame_buffer_t *frame;
+    uint32_t generation;
+};
 
 static bk_display_ctlr_handle_t s_display;
 static beken_queue_t s_ready_frames;
 static frame_buffer_t *s_frames[USB_PANEL_BUFFER_COUNT];
 static uint8_t s_frame_refs[USB_PANEL_BUFFER_COUNT];
 static SPINLOCK_SECTION volatile spinlock_t s_frame_lock = SPIN_LOCK_INIT;
+/* The USB event handler writes the active bit and the session generation together. */
+static uint32_t s_link_state;
 
 static unsigned int panel_frame_index(const uint8_t *pixels)
 {
@@ -62,8 +71,14 @@ void usb_panel_release(uint8_t *pixels)
 void usb_panel_submit(uint8_t *pixels)
 {
     unsigned int i = panel_frame_index(pixels);
-    if (i < USB_PANEL_BUFFER_COUNT &&
-        rtos_push_to_queue(&s_ready_frames, &s_frames[i], BEKEN_NO_WAIT) != BK_OK) {
+    if (i == USB_PANEL_BUFFER_COUNT) {
+        return;
+    }
+    struct panel_message msg = {
+        .frame = s_frames[i],
+        .generation = __atomic_load_n(&s_link_state, __ATOMIC_ACQUIRE) & ~USB_PANEL_LINK_ACTIVE,
+    };
+    if (rtos_push_to_queue(&s_ready_frames, &msg, BEKEN_NO_WAIT) != BK_OK) {
         usb_panel_release(pixels);
     }
 }
@@ -77,8 +92,26 @@ static bk_err_t panel_frame_retired(void *arg)
 
 void usb_panel_refresh(void)
 {
-    frame_buffer_t *msg = NULL;
+    struct panel_message msg = {0};
     rtos_push_to_queue(&s_ready_frames, &msg, BEKEN_NO_WAIT);
+}
+
+void usb_panel_set_link_active(bool active)
+{
+    uint32_t state = __atomic_load_n(&s_link_state, __ATOMIC_RELAXED);
+    uint32_t next = (state & ~USB_PANEL_LINK_ACTIVE) | (active ? USB_PANEL_LINK_ACTIVE : 0);
+    if (state != next) {
+        __atomic_store_n(&s_link_state, next, __ATOMIC_RELEASE);
+        usb_panel_refresh();
+    }
+}
+
+void usb_panel_reset_link(void)
+{
+    uint32_t state = __atomic_load_n(&s_link_state, __ATOMIC_RELAXED);
+    uint32_t next = (state & ~USB_PANEL_LINK_ACTIVE) + USB_PANEL_LINK_GENERATION_STEP;
+    __atomic_store_n(&s_link_state, next, __ATOMIC_RELEASE);
+    usb_panel_refresh();
 }
 
 static bool panel_present(frame_buffer_t *frame)
@@ -100,23 +133,41 @@ static bool panel_present(frame_buffer_t *frame)
 static void panel_worker(beken_thread_arg_t arg)
 {
     (void)arg;
-    frame_buffer_t *last_host = NULL;
-    frame_buffer_t *presented = NULL;
-    uint32_t presented_state = UINT32_MAX;
+    struct panel_message last_host = {0};
+    frame_buffer_t *presented_host = NULL;
+    uint32_t presented_state = 0;
 
     for (;;) {
-        frame_buffer_t *frame = NULL;
-        rtos_pop_from_queue(&s_ready_frames, &frame, 50);
-        if (frame != NULL) {
-            if (last_host != NULL) {
-                usb_panel_release(last_host->frame);
+        struct panel_message msg = {0};
+        rtos_pop_from_queue(&s_ready_frames, &msg, 50);
+        uint32_t link_state = __atomic_load_n(&s_link_state, __ATOMIC_ACQUIRE);
+        uint32_t generation = link_state & ~USB_PANEL_LINK_ACTIVE;
+        if (last_host.frame != NULL && last_host.generation != generation) {
+            presented_host = NULL;
+            usb_panel_release(last_host.frame->frame);
+            last_host.frame = NULL;
+        }
+        if (msg.frame != NULL) {
+            if (msg.generation != generation) {
+                usb_panel_release(msg.frame->frame);
+            } else {
+                if (last_host.frame != NULL) {
+                    usb_panel_release(last_host.frame->frame);
+                }
+                last_host = msg;
             }
-            last_host = frame;
         }
         uint32_t state = usb_osd_state();
-        if (!(state & USB_OSD_MENU_OPEN) && last_host != NULL) {
-            if (presented != last_host && panel_present(last_host)) {
-                presented = last_host;
+        bool menu_open = (state & USB_OSD_MENU_OPEN) != 0;
+        bool link_active = (link_state & USB_PANEL_LINK_ACTIVE) != 0;
+        if (!menu_open) {
+            state = link_active ? USB_OSD_WAITING_FOR_FRAME : 0;
+        }
+        if (!menu_open && link_active && last_host.frame != NULL) {
+            if (presented_host != last_host.frame &&
+                link_state == __atomic_load_n(&s_link_state, __ATOMIC_ACQUIRE) &&
+                panel_present(last_host.frame)) {
+                presented_host = last_host.frame;
                 presented_state = UINT32_MAX;
             }
         } else if (state != presented_state) {
@@ -125,7 +176,7 @@ static void panel_worker(beken_thread_arg_t arg)
                 frame_buffer_t *local = s_frames[panel_frame_index(pixels)];
                 usb_osd_draw((uint16_t *)pixels, state);
                 if (panel_present(local)) {
-                    presented = local;
+                    presented_host = NULL;
                     presented_state = state;
                 }
                 usb_panel_release(pixels);
@@ -159,7 +210,7 @@ bk_err_t usb_panel_init(void)
     }
 
     ret = rtos_init_queue(&s_ready_frames, "usb_lcd_frames",
-                          sizeof(frame_buffer_t *), USB_PANEL_BUFFER_COUNT + 1U);
+                          sizeof(struct panel_message), USB_PANEL_BUFFER_COUNT + 1U);
     if (ret != BK_OK) {
         goto deinit_backlight;
     }
@@ -188,7 +239,7 @@ bk_err_t usb_panel_init(void)
 
     frame_buffer_t *initial_frame = s_frames[0];
     s_frame_refs[0] = 1;
-    memset(initial_frame->frame, 0, USB_PANEL_FRAME_SIZE);
+    usb_osd_draw((uint16_t *)initial_frame->frame, 0);
     ret = bk_display_flush(s_display, initial_frame, panel_frame_retired);
     if (ret != BK_OK) {
         goto close_display;

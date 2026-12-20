@@ -12,6 +12,7 @@ enum usb_osd_feature {
 };
 
 #define USB_OSD_MENU_OPEN (1U << USB_OSD_FEATURE_COUNT)
+#define USB_OSD_WAITING_FOR_FRAME (1U << 4)
 
 bk_err_t usb_osd_init(void);
 bool usb_osd_enabled(enum usb_osd_feature feature);

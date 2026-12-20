@@ -235,6 +235,7 @@ static void usb_display_event(uint8_t event, void *arg)
 {
     switch (event) {
     case USBD_EVENT_RESET: {
+        usb_panel_reset_link();
         s_open_iso_endpoints = 0;
         uint8_t power = *(volatile const uint8_t *)(SOC_USB_REG_BASE + MUSB_POWER_OFFSET);
         bool high_speed = (power & MUSB_POWER_HSMODE) != 0;
@@ -245,8 +246,16 @@ static void usb_display_event(uint8_t event, void *arg)
         break;
     }
     case USBD_EVENT_DISCONNECTED:
+        usb_panel_reset_link();
         s_configured = false;
         usb_display_reset_frame();
+        break;
+    case USBD_EVENT_SUSPEND:
+        /* The BK7258 device driver reports a stopped bus as suspend. */
+        usb_panel_set_link_active(false);
+        break;
+    case USBD_EVENT_RESUME:
+        usb_panel_set_link_active(s_configured);
         break;
     case USBD_EVENT_SET_INTERFACE:
         if (arg == NULL || !s_configured ||
@@ -258,6 +267,7 @@ static void usb_display_event(uint8_t event, void *arg)
     case USBD_EVENT_CONFIGURED:
         usb_display_reset_frame();
         s_configured = usbd_ep_start_read(DISPLAY_OUT_EP, s_rx_chunk, sizeof(s_rx_chunk)) == 0;
+        usb_panel_set_link_active(s_configured);
         break;
     default:
         break;

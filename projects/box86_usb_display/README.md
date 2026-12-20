@@ -10,7 +10,7 @@ make bk7258
 make run PORT=/dev/ttyUSB0
 ```
 
-合包固件位于 `build/bk7258/box86_usb_display/package/all-app.bin`。启动后可通过 `make tty PORT=/dev/ttyUSB0` 查看串口日志。LCD 上电时显示黑色，收到有效帧后更新。
+合包固件位于 `build/bk7258/box86_usb_display/package/all-app.bin`。启动后可通过 `make tty PORT=/dev/ttyUSB0` 查看串口日志。LCD 上电或 USB 总线挂起时显示「USB 未连接」。USB 枚举后显示「等待主机画面」，收到首张有效帧后切换到主机画面。
 
 ## 在 Windows 10 或 11 上启用扩展屏
 
