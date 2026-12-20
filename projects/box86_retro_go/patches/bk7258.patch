@@ -33,7 +33,7 @@ index 6c7941b..8b10bff 100644
      {&rg_audio_driver_i2s,    0, "Speaker"},
  #endif
 diff --git a/components/retro-go/rg_display.c b/components/retro-go/rg_display.c
-index d1b6eac..39a2f95 100644
+index d1b6eac..7edb8fc 100644
 --- a/components/retro-go/rg_display.c
 +++ b/components/retro-go/rg_display.c
 @@ -1,6 +1,10 @@
@@ -354,7 +354,7 @@ index d1b6eac..39a2f95 100644
      // FIXME: Do not ignore left/top...
      int left_offset = -display.screen.margins.left;
      int top_offset = -display.screen.margins.top;
-@@ -607,31 +809,65 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
+@@ -607,23 +809,39 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
  
  void rg_display_clear(uint16_t color_le)
  {
@@ -397,9 +397,7 @@ index d1b6eac..39a2f95 100644
      config = (rg_display_config_t){
          .backlight = rg_settings_get_number(NS_GLOBAL, SETTING_BACKLIGHT, 80),
          .scaling = rg_settings_get_number(NS_APP, SETTING_SCALING, RG_DISPLAY_SCALING_FIT),
--        .filter = rg_settings_get_number(NS_APP, SETTING_FILTER, RG_DISPLAY_FILTER_BOTH),
-+        .filter = rg_settings_get_number(NS_APP, SETTING_FILTER, RG_DISPLAY_FILTER_OFF),
-         .rotation = rg_settings_get_number(NS_APP, SETTING_ROTATION, RG_DISPLAY_ROTATION_AUTO),
+@@ -632,6 +850,24 @@ void rg_display_init(void)
          .border_file = rg_settings_get_string(NS_APP, SETTING_BORDER, NULL),
          .custom_zoom = rg_settings_get_number(NS_APP, SETTING_CUSTOM_ZOOM, 1.0),
      };
@@ -745,42 +743,6 @@ index b49c05e..cee9994 100644
  #ifdef RG_TARGET_SDL2
      SDL_PumpEvents();
  #endif
-diff --git a/components/retro-go/rg_localization.c b/components/retro-go/rg_localization.c
-index ddc50f6..93c7f19 100644
---- a/components/retro-go/rg_localization.c
-+++ b/components/retro-go/rg_localization.c
-@@ -1,4 +1,25 @@
- #include "rg_system.h"
-+#ifdef RG_TARGET_BOX86
-+int rg_localization_get_language_id(void)
-+{
-+    return RG_LANG_EN;
-+}
-+
-+bool rg_localization_set_language_id(int language_id)
-+{
-+    return language_id == RG_LANG_EN;
-+}
-+
-+const char *rg_gettext(const char *text)
-+{
-+    return text;
-+}
-+
-+const char *rg_localization_get_language_name(int language_id)
-+{
-+    return language_id == RG_LANG_EN ? "English" : NULL;
-+}
-+#else
- #include "translations.h"
- 
- static int rg_language = RG_LANG_EN;
-@@ -41,3 +62,5 @@ const char *rg_localization_get_language_name(int language_id)
-         return NULL;
-     return language_names[language_id];
- }
-+
-+#endif
 diff --git a/components/retro-go/rg_settings.c b/components/retro-go/rg_settings.c
 index 1f5aff6..757537c 100644
 --- a/components/retro-go/rg_settings.c
@@ -1502,7 +1464,7 @@ index 6af4768..2bfa30a 100644
          crc_cache_init();
  }
 diff --git a/launcher/main/main.c b/launcher/main/main.c
-index c857b85..d9f391d 100644
+index c857b85..e72f798 100644
 --- a/launcher/main/main.c
 +++ b/launcher/main/main.c
 @@ -15,6 +15,10 @@
@@ -1516,22 +1478,7 @@ index c857b85..d9f391d 100644
  
  static rg_app_t *app;
  
-@@ -248,10 +252,14 @@ static void retro_loop(void)
- 
-         if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
-         {
-+#ifdef RG_TARGET_BOX86
-+            rg_gui_options_menu();
-+#else
-             if (joystick == RG_KEY_MENU)
-                 rg_gui_about_menu();
-             else
-                 rg_gui_options_menu();
-+#endif
- 
-             gui_update_theme();
-             gui_save_config();
-@@ -346,6 +354,14 @@ static void retro_loop(void)
+@@ -346,6 +350,14 @@ static void retro_loop(void)
              gui_redraw();
          }
  
@@ -1546,7 +1493,7 @@ index c857b85..d9f391d 100644
          rg_system_tick(rg_system_timer() - start_time);
  
          if ((gui.joystick|joystick) & RG_KEY_ANY)
-@@ -412,9 +428,36 @@ void event_handler(int event, void *arg)
+@@ -412,9 +424,36 @@ void event_handler(int event, void *arg)
          gui_redraw();
  }
  
@@ -1583,7 +1530,7 @@ index c857b85..d9f391d 100644
          {0, _("Color theme"),  "-", RG_DIALOG_FLAG_NORMAL, &color_theme_cb},
          {0, _("Preview"),      "-", RG_DIALOG_FLAG_NORMAL, &show_preview_cb},
          {0, _("Scroll mode"),  "-", RG_DIALOG_FLAG_NORMAL, &scroll_mode_cb},
-@@ -438,7 +481,11 @@ static void about_handler(rg_gui_option_t *dest)
+@@ -438,7 +477,11 @@ static void about_handler(rg_gui_option_t *dest)
      *dest++ = (rg_gui_option_t)RG_DIALOG_END;
  }
  
@@ -1975,7 +1922,7 @@ index c41d282..1e5092b 100644
 +#endif
  }
 diff --git a/retro-core/main/main_nes.c b/retro-core/main/main_nes.c
-index 4ea1c6c..98db445 100644
+index 4ea1c6c..b00dd48 100644
 --- a/retro-core/main/main_nes.c
 +++ b/retro-core/main/main_nes.c
 @@ -1,3 +1,6 @@
@@ -1997,7 +1944,7 @@ index 4ea1c6c..98db445 100644
          updates[0]->palette[i] = color;
          updates[1]->palette[i] = color;
      }
-@@ -205,13 +212,18 @@ void nes_main(void)
+@@ -205,13 +212,25 @@ void nes_main(void)
      autocrop = rg_settings_get_number(NS_APP, SETTING_AUTOCROP, 0);
      palette = rg_settings_get_number(NS_APP, SETTING_PALETTE, NES_PALETTE_PVM);
  
@@ -2010,20 +1957,32 @@ index 4ea1c6c..98db445 100644
 +#endif
      currentUpdate = updates[0];
  
++#ifdef RG_TARGET_BOX86
++    const char *error_msg = "Init failed.";
++#endif
      nes = nes_init(SYS_DETECT, app->sampleRate, true, RG_BASE_PATH_BIOS "/fds_bios.bin");
      if (!nes)
--        RG_PANIC("Init failed.");
++#ifdef RG_TARGET_BOX86
 +        goto load_failed;
++#else
+         RG_PANIC("Init failed.");
++#endif
  
      int ret = -1;
  
-@@ -220,14 +232,24 @@ void nes_main(void)
+@@ -220,14 +239,42 @@ void nes_main(void)
          void *data;
          size_t size;
          if (!rg_storage_unzip_file(app->romPath, NULL, &data, &size, RG_FILE_ALIGN_8KB))
--            RG_PANIC("ROM file unzipping failed!");
--        ret = nes_insertcart(rom_loadmem(data, size));
++        {
++#ifdef RG_TARGET_BOX86
++            error_msg = "ROM file unzipping failed!";
 +            goto load_failed;
++#else
+             RG_PANIC("ROM file unzipping failed!");
+-        ret = nes_insertcart(rom_loadmem(data, size));
++#endif
++        }
 +        rom_t *rom = rom_loadmem(data, size);
 +#ifdef RG_TARGET_BOX86
 +        if (rom)
@@ -2038,13 +1997,24 @@ index 4ea1c6c..98db445 100644
          ret = nes_loadfile(app->romPath);
      }
  
++#ifdef RG_TARGET_BOX86
 +    if (ret < 0)
++    {
++        if (ret == -1)
++            error_msg = "ROM load failed.";
++        else if (ret == -2)
++            error_msg = "Unsupported mapper.";
++        else if (ret == -3)
++            error_msg = "BIOS file required.";
++        else
++            error_msg = "Unsupported ROM.";
 +        goto load_failed;
-+#ifndef RG_TARGET_BOX86
++    }
++#else
      if (ret == -1)
          RG_PANIC("ROM load failed.");
      else if (ret == -2)
-@@ -236,6 +258,7 @@ void nes_main(void)
+@@ -236,6 +283,7 @@ void nes_main(void)
          RG_PANIC("BIOS file required.");
      else if (ret < 0)
          RG_PANIC("Unsupported ROM.");
@@ -2052,7 +2022,7 @@ index 4ea1c6c..98db445 100644
  
      nes->blit_func = blit_screen;
  
-@@ -259,9 +282,19 @@ void nes_main(void)
+@@ -259,9 +307,19 @@ void nes_main(void)
  
      int skipFrames = 0;
  
@@ -2072,7 +2042,7 @@ index 4ea1c6c..98db445 100644
  
          if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
          {
-@@ -294,7 +327,8 @@ void nes_main(void)
+@@ -294,7 +352,8 @@ void nes_main(void)
          nes_emulate(drawFrame);
  
          // Tick before submitting audio/syncing
@@ -2082,7 +2052,7 @@ index 4ea1c6c..98db445 100644
  
          // Audio is used to pace emulation :)
          rg_audio_submit((void*)nes->apu->buffer, nes->apu->samples_per_frame);
-@@ -302,7 +336,6 @@ void nes_main(void)
+@@ -302,7 +361,6 @@ void nes_main(void)
          if (skipFrames == 0)
          {
              int frameTime = 1000000 / (nes->refresh_rate * app->speed);
@@ -2090,7 +2060,7 @@ index 4ea1c6c..98db445 100644
              if (nsfPlayer)
                  skipFrames = 10, nsf_draw_overlay();
              else if (app->frameskip > 0)
-@@ -318,5 +351,20 @@ void nes_main(void)
+@@ -318,5 +376,20 @@ void nes_main(void)
          }
      }
  
@@ -2102,7 +2072,7 @@ index 4ea1c6c..98db445 100644
 +    return;
 +
 +load_failed:
-+    rg_gui_alert("NES", "Could not load this ROM.");
++    rg_gui_alert("NES", error_msg);
 +    nes_shutdown();
 +    rg_surface_free(updates[0]);
 +    rg_surface_free(updates[1]);
