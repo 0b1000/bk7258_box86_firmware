@@ -22,6 +22,12 @@
 #define CORNER_HOLD_SLOP 16
 #define CARD_LEFT 24U
 #define CARD_WIDTH (USB_PANEL_WIDTH - 2U * CARD_LEFT)
+#define CARD_RADIUS 17U
+#define STATUS_CARD_LEFT 46U
+#define STATUS_CARD_WIDTH (USB_PANEL_WIDTH - 2U * STATUS_CARD_LEFT)
+#define STATUS_CARD_HEIGHT 228U
+#define STATUS_CARD_TOP ((USB_PANEL_HEIGHT - STATUS_CARD_HEIGHT) / 2U)
+#define STATUS_ICON_SIZE 64U
 #define DONE_LEFT 366U
 #define DONE_TOP 26U
 #define DONE_HEIGHT 48U
@@ -325,11 +331,12 @@ bool usb_osd_touch_frame(const tp_data_t *points, size_t count)
 
 static const uint16_t background = RGB565(12, 17, 28);
 static const uint16_t card = RGB565(24, 33, 49);
+static const uint16_t card_border = RGB565(42, 54, 72);
 static const uint16_t control = RGB565(39, 52, 75);
 static const uint16_t text_color = RGB565(242, 248, 255);
 static const uint16_t muted = RGB565(168, 184, 206);
 static const uint16_t disabled_control = RGB565(46, 46, 46);
-static const uint16_t disabled_text = RGB565(112, 112, 112);
+static const uint16_t disabled_text = RGB565(136, 136, 136);
 static const uint16_t accent = RGB565(101, 231, 198);
 static const uint16_t accent_surface = RGB565(23, 61, 61);
 
@@ -384,6 +391,36 @@ static void draw_mask(uint16_t *pixels, unsigned int x, unsigned int y, const st
     }
 }
 
+static void draw_card(uint16_t *pixels, unsigned int x, unsigned int y,
+                      unsigned int width, unsigned int height)
+{
+    rounded(pixels, x, y, width, height, CARD_RADIUS, card_border);
+    rounded(pixels, x + 1U, y + 1U, width - 2U, height - 2U, CARD_RADIUS - 1U, card);
+}
+
+static void draw_icon_tile(uint16_t *pixels, unsigned int x, unsigned int y, unsigned int size,
+                           const struct osd_mask *icon, uint16_t surface, uint16_t ink)
+{
+    rounded(pixels, x, y, size, size, size * 3U / 10U, surface);
+    draw_mask(pixels, x + (size - icon->width) / 2U, y + (size - icon->height) / 2U,
+              icon, surface, ink);
+}
+
+static void draw_usb_status(uint16_t *pixels, bool waiting)
+{
+    const struct osd_mask *icon = waiting ? &display_icon_mask : &usb_plug_icon_mask;
+    const struct osd_mask *heading = waiting ? &waiting_frame_mask : &disconnected_mask;
+    const struct osd_mask *hint = waiting ? &display_hint_mask : &usb_connect_hint_mask;
+
+    draw_card(pixels, STATUS_CARD_LEFT, STATUS_CARD_TOP, STATUS_CARD_WIDTH, STATUS_CARD_HEIGHT);
+    draw_icon_tile(pixels, (USB_PANEL_WIDTH - STATUS_ICON_SIZE) / 2U, STATUS_CARD_TOP + 28U,
+                   STATUS_ICON_SIZE, icon, waiting ? accent_surface : control, waiting ? accent : muted);
+    draw_mask(pixels, (USB_PANEL_WIDTH - heading->width) / 2U, STATUS_CARD_TOP + 112U,
+              heading, card, text_color);
+    draw_mask(pixels, (USB_PANEL_WIDTH - hint->width) / 2U, STATUS_CARD_TOP + 164U,
+              hint, card, muted);
+}
+
 static void percent(uint16_t *pixels, unsigned int right, unsigned int y, unsigned int level)
 {
     right -= digit_masks[10]->width;
@@ -399,8 +436,8 @@ static void percent(uint16_t *pixels, unsigned int right, unsigned int y, unsign
 static void slider(uint16_t *pixels, unsigned int y, const struct osd_mask *name,
                    const struct osd_mask *icon, unsigned int level, unsigned int min)
 {
-    rounded(pixels, CARD_LEFT, y, CARD_WIDTH, SLIDER_HEIGHT, 17, card);
-    draw_mask(pixels, 44, y + 15, icon, card, muted);
+    draw_card(pixels, CARD_LEFT, y, CARD_WIDTH, SLIDER_HEIGHT);
+    draw_icon_tile(pixels, 40, y + 10, 32, icon, control, muted);
     draw_mask(pixels, 79, y + 16, name, card, text_color);
     percent(pixels, 434, y + 20, level);
 
@@ -412,13 +449,9 @@ static void slider(uint16_t *pixels, unsigned int y, const struct osd_mask *name
 
 void usb_osd_draw(uint16_t *pixels, uint32_t state)
 {
+    fill(pixels, 0, 0, USB_PANEL_WIDTH, USB_PANEL_HEIGHT, background);
     if (!(state & USB_OSD_MENU_OPEN)) {
-        const struct osd_mask *label = (state & USB_OSD_WAITING_FOR_FRAME) ?
-                                      &waiting_frame_mask : &disconnected_mask;
-        fill(pixels, 0, 0, USB_PANEL_WIDTH, USB_PANEL_HEIGHT, background);
-        draw_mask(pixels, (USB_PANEL_WIDTH - label->width) / 2U,
-                  (USB_PANEL_HEIGHT - label->height) / 2U,
-                  label, background, text_color);
+        draw_usb_status(pixels, (state & USB_OSD_WAITING_FOR_FRAME) != 0);
         return;
     }
 
@@ -430,9 +463,7 @@ void usb_osd_draw(uint16_t *pixels, uint32_t state)
         [USB_OSD_CAMERA] = &camera_icon_mask,
         [USB_OSD_MICROPHONE] = &microphone_icon_mask,
     };
-    fill(pixels, 0, 0, USB_PANEL_WIDTH, USB_PANEL_HEIGHT, background);
-    rounded(pixels, CARD_LEFT, DONE_TOP, 48, DONE_HEIGHT, 14, accent_surface);
-    draw_mask(pixels, CARD_LEFT + 12, DONE_TOP + 12, &lock_icon_mask, accent_surface, accent);
+    draw_icon_tile(pixels, CARD_LEFT, DONE_TOP, DONE_HEIGHT, &lock_icon_mask, accent_surface, accent);
     draw_mask(pixels, 87, DONE_TOP + 7, &title_mask, background, text_color);
     rounded(pixels, DONE_LEFT, DONE_TOP, CARD_LEFT + CARD_WIDTH - DONE_LEFT, DONE_HEIGHT, 14, control);
     draw_mask(pixels, DONE_LEFT + 23, DONE_TOP + 13, &done_mask, control, text_color);
@@ -444,11 +475,11 @@ void usb_osd_draw(uint16_t *pixels, uint32_t state)
         uint16_t inactive_bg = available ? control : disabled_control;
         uint16_t inactive_ink = available ? muted : disabled_text;
         uint16_t icon_bg = enabled ? accent_surface : inactive_bg;
-        rounded(pixels, CARD_LEFT, y, CARD_WIDTH, ROW_HEIGHT - 7, 17, card);
-        rounded(pixels, 40, y + 13, 38, 38, 11, icon_bg);
-        draw_mask(pixels, 47, y + 20, icons[i], icon_bg, enabled ? accent : inactive_ink);
+        const struct osd_mask *status = available ? (enabled ? &on_mask : &off_mask) : &unavailable_mask;
+        draw_card(pixels, CARD_LEFT, y, CARD_WIDTH, ROW_HEIGHT - 7);
+        draw_icon_tile(pixels, 40, y + 13, 38, icons[i], icon_bg, enabled ? accent : inactive_ink);
         draw_mask(pixels, 93, y + 19, names[i], card, available ? text_color : disabled_text);
-        draw_mask(pixels, 333, y + 23, enabled ? &on_mask : &off_mask, card, enabled ? accent : inactive_ink);
+        draw_mask(pixels, 368U - status->width, y + 23, status, card, enabled ? accent : inactive_ink);
         rounded(pixels, 380, y + 17, 60, 30, 15, enabled ? accent : inactive_bg);
         rounded(pixels, enabled ? 413 : 384, y + 21, 22, 22, 11,
                 enabled ? accent_surface : inactive_ink);
