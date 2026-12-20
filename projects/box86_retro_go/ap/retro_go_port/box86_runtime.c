@@ -58,6 +58,7 @@ bool box86_retro_launch_requested(void)
     app->frameskip = 0;
 
     box86_input_set_game_mode(true);
+    rg_display_load_config();
     rg_display_clear(C_BLACK);
     rg_display_force_redraw();
 
@@ -69,6 +70,7 @@ bool box86_retro_launch_requested(void)
     box86_input_set_game_mode(false);
     rg_settings_commit();
     *app = launcher;
+    rg_display_load_config();
     rg_audio_set_sample_rate(app->sampleRate);
     rg_display_clear(C_BLACK);
 

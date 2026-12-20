@@ -33,7 +33,7 @@ index 6c7941b..8b10bff 100644
      {&rg_audio_driver_i2s,    0, "Speaker"},
  #endif
 diff --git a/components/retro-go/rg_display.c b/components/retro-go/rg_display.c
-index d1b6eac..c8d208f 100644
+index d1b6eac..39a2f95 100644
 --- a/components/retro-go/rg_display.c
 +++ b/components/retro-go/rg_display.c
 @@ -1,6 +1,10 @@
@@ -354,7 +354,7 @@ index d1b6eac..c8d208f 100644
      // FIXME: Do not ignore left/top...
      int left_offset = -display.screen.margins.left;
      int top_offset = -display.screen.margins.top;
-@@ -607,14 +809,31 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
+@@ -607,31 +809,65 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
  
  void rg_display_clear(uint16_t color_le)
  {
@@ -386,7 +386,14 @@ index d1b6eac..c8d208f 100644
      // lcd_set_backlight(0);
      lcd_deinit();
      RG_LOGI("Display terminated.\n");
-@@ -627,7 +846,7 @@ void rg_display_init(void)
+ }
+ 
+-void rg_display_init(void)
++static void read_display_config(void)
+ {
+-    RG_LOGI("Initialization...\n");
+-    // TO DO: We probably should call the setters to ensure valid values...
++    free(config.border_file);
      config = (rg_display_config_t){
          .backlight = rg_settings_get_number(NS_GLOBAL, SETTING_BACKLIGHT, 80),
          .scaling = rg_settings_get_number(NS_APP, SETTING_SCALING, RG_DISPLAY_SCALING_FIT),
@@ -395,6 +402,40 @@ index d1b6eac..c8d208f 100644
          .rotation = rg_settings_get_number(NS_APP, SETTING_ROTATION, RG_DISPLAY_ROTATION_AUTO),
          .border_file = rg_settings_get_string(NS_APP, SETTING_BORDER, NULL),
          .custom_zoom = rg_settings_get_number(NS_APP, SETTING_CUSTOM_ZOOM, 1.0),
+     };
++}
++
++void rg_display_load_config(void)
++{
++    rg_display_sync(true);
++    read_display_config();
++    if (config.border_file)
++        load_border_file(config.border_file);
++    else if (border)
++        load_border_file(NULL);
++    display.changed = true;
++}
++
++void rg_display_init(void)
++{
++    RG_LOGI("Initialization...\n");
++    // TO DO: We probably should call the setters to ensure valid values...
++    read_display_config();
+     display = (rg_display_t){
+         .screen.real_width = RG_SCREEN_WIDTH,
+         .screen.real_height = RG_SCREEN_HEIGHT,
+diff --git a/components/retro-go/rg_display.h b/components/retro-go/rg_display.h
+index b17a2f7..a1743ba 100644
+--- a/components/retro-go/rg_display.h
++++ b/components/retro-go/rg_display.h
+@@ -101,6 +101,7 @@ typedef struct
+ 
+ void rg_display_init(void);
+ void rg_display_deinit(void);
++void rg_display_load_config(void);
+ void rg_display_write_rect(int left, int top, int width, int height, int stride, const uint16_t *buffer, uint32_t flags);
+ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t color_le);
+ void rg_display_clear_except(int left, int top, int width, int height, uint16_t color_le);
 diff --git a/components/retro-go/rg_gui.c b/components/retro-go/rg_gui.c
 index 1dec0e1..8662e3e 100644
 --- a/components/retro-go/rg_gui.c
