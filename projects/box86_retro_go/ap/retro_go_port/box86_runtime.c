@@ -89,7 +89,10 @@ void box86_retro_apply_touch_layout(void)
     box86_touch_actions_t actions =
         rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_TOUCH_ACTIONS, BOX86_TOUCH_AB) ==
         BOX86_TOUCH_ABXY ? BOX86_TOUCH_ABXY : BOX86_TOUCH_AB;
+    bool perf_stats =
+        rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_PERF_STATS, 0) != 0;
     box86_input_set_touch_layout(direction, actions);
+    box86_input_set_perf_enabled(perf_stats);
 }
 
 uint32_t box86_retro_turbo_buttons(uint32_t keys, uint8_t phase[2])

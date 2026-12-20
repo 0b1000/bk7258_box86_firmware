@@ -1,6 +1,7 @@
 #include "box86_input.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <os/os.h>
 
 #include "../box86_display.h"
@@ -106,6 +107,9 @@ static int8_t stick_x;
 static int8_t stick_y;
 static bool playing;
 static bool overlay = true;
+static bool perf_enabled;
+static int perf_fps;
+static int perf_busy;
 static bool touch_down;
 static bool wait_for_release;
 
@@ -249,6 +253,51 @@ void box86_input_set_touch_layout(box86_touch_direction_t direction, box86_touch
         if (changed) {
             box86_display_invalidate_overlay();
         }
+    }
+}
+
+void box86_input_set_perf_enabled(bool enabled)
+{
+    if (input_lock) {
+        rtos_lock_mutex(&input_lock);
+    }
+    bool changed = perf_enabled != enabled;
+    perf_enabled = enabled;
+    if (input_lock) {
+        bool need_redraw = changed && overlay;
+        rtos_unlock_mutex(&input_lock);
+        if (need_redraw) {
+            box86_display_invalidate_overlay();
+        }
+    }
+}
+
+void box86_input_update_perf_stats(int render_fps, int total_fps, int busy_pct)
+{
+    (void)total_fps;
+    if (!input_lock) {
+        return;
+    }
+    if (render_fps < 0) {
+        render_fps = 0;
+    } else if (render_fps > 999) {
+        render_fps = 999;
+    }
+    if (busy_pct < 0) {
+        busy_pct = 0;
+    } else if (busy_pct > 100) {
+        busy_pct = 100;
+    }
+
+    rtos_lock_mutex(&input_lock);
+    bool should_refresh = perf_enabled && overlay &&
+                          (perf_fps != render_fps || perf_busy != busy_pct);
+    perf_fps = render_fps;
+    perf_busy = busy_pct;
+    rtos_unlock_mutex(&input_lock);
+
+    if (should_refresh) {
+        box86_display_invalidate_overlay();
     }
 }
 
@@ -710,6 +759,95 @@ static void draw_dpad(uint16_t *buffer, unsigned stride, unsigned y_origin, uint
     }
 }
 
+static const perf_glyph_t *find_perf_glyph(char ch)
+{
+    for (size_t i = 0; i < sizeof(perf_glyphs) / sizeof(perf_glyphs[0]); ++i) {
+        if (perf_glyphs[i].ch == ch) {
+            return &perf_glyphs[i];
+        }
+    }
+    return NULL;
+}
+
+static unsigned measure_perf_text(const char *text)
+{
+    unsigned width = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p == ' ') {
+            width += 4;
+            continue;
+        }
+        const perf_glyph_t *g = find_perf_glyph(*p);
+        if (g != NULL) {
+            width += g->advance;
+        }
+    }
+    return width;
+}
+
+static unsigned draw_perf_text(uint16_t *buffer, unsigned stride, unsigned x,
+                               unsigned baseline_y, const char *text, uint16_t ink)
+{
+    uint16_t shades[17];
+    for (unsigned i = 1; i < 16; ++i) {
+        shades[i] = blend(PANEL, ink, i);
+    }
+    shades[16] = ink;
+
+    for (const char *p = text; *p; ++p) {
+        if (*p == ' ') {
+            x += 4;
+            continue;
+        }
+        const perf_glyph_t *g = find_perf_glyph(*p);
+        if (g == NULL) {
+            continue;
+        }
+        int gx = (int)x + g->left;
+        int gy = (int)baseline_y - g->top;
+        const uint8_t *cov = &perf_glyph_pixels[g->offset];
+        for (unsigned r = 0; r < g->height; ++r) {
+            uint16_t *row = buffer + (unsigned)(gy + (int)r) * stride + gx;
+            for (unsigned c = 0; c < g->width; ++c) {
+                unsigned alpha = *cov++;
+                if (alpha != 0) {
+                    row[c] = shades[alpha];
+                }
+            }
+        }
+        x += g->advance;
+    }
+    return x;
+}
+
+static void draw_perf_badge(uint16_t *buffer, unsigned stride, unsigned y_origin,
+                            int fps, int busy, bool is_playing)
+{
+    enum {
+        PERF_BASELINE_Y = 415,
+    };
+
+    char fps_num[8];
+    char cpu_num[8];
+    snprintf(fps_num, sizeof(fps_num), "%d", fps);
+    snprintf(cpu_num, sizeof(cpu_num), "%d%%", busy);
+
+    unsigned total_w = measure_perf_text(fps_num) + measure_perf_text(" FPS  CPU ") +
+                       measure_perf_text(cpu_num);
+    unsigned x = (BOX86_INPUT_WIDTH - total_w) / 2;
+    unsigned baseline = PERF_BASELINE_Y - y_origin;
+
+    uint16_t val_ink = !is_playing ? RGB565(0xaab6c2) :
+                       fps >= 55   ? RGB565(0xa5ce99) :
+                       fps >= 40   ? RGB565(0xe7b783) :
+                                     RGB565(0xe8a194);
+    uint16_t lbl_ink = RGB565(0x7c8995);
+
+    x = draw_perf_text(buffer, stride, x, baseline, fps_num, val_ink);
+    x = draw_perf_text(buffer, stride, x, baseline, " FPS  CPU ", lbl_ink);
+    (void)draw_perf_text(buffer, stride, x, baseline, cpu_num, val_ink);
+}
+
 void box86_input_draw_overlay_region(uint16_t *buffer, unsigned stride, unsigned y_origin)
 {
     if (!buffer || stride < BOX86_INPUT_WIDTH || !input_lock ||
@@ -719,6 +857,10 @@ void box86_input_draw_overlay_region(uint16_t *buffer, unsigned stride, unsigned
 
     rtos_lock_mutex(&input_lock);
     bool visible = overlay;
+    bool show_perf = perf_enabled;
+    bool is_playing = playing;
+    int fps = perf_fps;
+    int busy = perf_busy;
     uint32_t held = touch.held;
     box86_touch_direction_t direction = touch_direction;
     box86_touch_actions_t actions = touch_actions;
@@ -747,6 +889,9 @@ void box86_input_draw_overlay_region(uint16_t *buffer, unsigned stride, unsigned
     for (size_t i = 0; i < sizeof(system_keys) / sizeof(system_keys[0]); ++i) {
         draw_system_key(buffer, stride, y_origin, &system_keys[i],
                         (held & system_keys[i].key) != 0);
+    }
+    if (show_perf) {
+        draw_perf_badge(buffer, stride, y_origin, fps, busy, is_playing);
     }
 }
 
