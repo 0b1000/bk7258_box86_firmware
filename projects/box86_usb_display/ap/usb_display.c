@@ -2,6 +2,8 @@
 
 #include "usb_display.h"
 
+#include <stddef.h>
+#include <string.h>
 #include <components/cherryusb/usbd_core.h>
 #include <components/cherryusb/usb_hid.h>
 #include <components/usb.h>
@@ -17,10 +19,11 @@
 #define DISPLAY_OUT_EP 0x02
 #define DISPLAY_FS_MPS 64
 #define DISPLAY_HS_MPS 512
-#define DISPLAY_INTERFACE_COUNT 8
-#define DISPLAY_CONFIG_SIZE (USB_SIZEOF_CONFIG_DESC + 2 * USB_SIZEOF_INTERFACE_DESC + \
-                             3 * USB_SIZEOF_ENDPOINT_DESC + 9 + USB_AUDIO_DESCRIPTOR_SIZE + \
-                             USB_CAMERA_DESCRIPTOR_SIZE)
+#define DISPLAY_BASE_INTERFACE_COUNT USB_CAMERA_CONTROL_INTERFACE
+#define DISPLAY_INTERFACE_COUNT (USB_CAMERA_STREAM_INTERFACE + 1)
+#define DISPLAY_BASE_CONFIG_SIZE (USB_SIZEOF_CONFIG_DESC + 2 * USB_SIZEOF_INTERFACE_DESC + \
+                                  3 * USB_SIZEOF_ENDPOINT_DESC + 9 + USB_AUDIO_DESCRIPTOR_SIZE)
+#define DISPLAY_CONFIG_SIZE (DISPLAY_BASE_CONFIG_SIZE + USB_CAMERA_DESCRIPTOR_SIZE)
 #define DISPLAY_ENDPOINT_MPS_OFFSET 4
 #define DISPLAY_CONFIG_IN_OFFSET (USB_SIZEOF_CONFIG_DESC + USB_SIZEOF_INTERFACE_DESC)
 #define DISPLAY_CONFIG_OUT_OFFSET (DISPLAY_CONFIG_IN_OFFSET + USB_SIZEOF_ENDPOINT_DESC)
@@ -57,7 +60,7 @@
     USB_AUDIO_DESCRIPTORS((mps) == DISPLAY_HS_MPS ? 4 : 1), \
     USB_CAMERA_DESCRIPTORS((mps) == DISPLAY_HS_MPS ? 2 : 1)
 
-static struct {
+static struct usb_display_descriptors {
     uint8_t device[USB_SIZEOF_DEVICE_DESC];
     uint8_t qualifier[USB_SIZEOF_DEVICE_QUALIFIER_DESC];
     uint8_t other_speed_config[DISPLAY_CONFIG_SIZE];
@@ -85,6 +88,8 @@ static struct {
                DISPLAY_CONFIG_BODY(DISPLAY_FS_MPS)},
     .language = {USB_LANGID_INIT(0x0409)},
 };
+
+static uint8_t *s_active_config = s_descriptors.config;
 
 /* Always request a multiple of both packet sizes. The MUSB driver completes
  * the read early when the transfer ends in a short packet or ZLP. */
@@ -147,19 +152,41 @@ static void usb_display_write_string(uint8_t *desc, size_t size, const char *str
     }
 }
 
+static void usb_display_omit_camera(void)
+{
+    /* The SDK walks one contiguous descriptor list up to a zero bLength. */
+    uint8_t *descriptors = (uint8_t *)&s_descriptors;
+    uint8_t *other_speed = descriptors + offsetof(struct usb_display_descriptors, other_speed_config);
+    s_active_config = other_speed + DISPLAY_BASE_CONFIG_SIZE;
+    memmove(s_active_config, s_descriptors.config, DISPLAY_BASE_CONFIG_SIZE);
+
+    uint8_t *strings = s_active_config + DISPLAY_BASE_CONFIG_SIZE;
+    const size_t string_length = offsetof(struct usb_display_descriptors, camera) -
+                                 offsetof(struct usb_display_descriptors, language);
+    memmove(strings, descriptors + offsetof(struct usb_display_descriptors, language), string_length);
+    strings[string_length] = 0;
+
+    other_speed[2] = s_active_config[2] = (uint8_t)DISPLAY_BASE_CONFIG_SIZE;
+    other_speed[3] = s_active_config[3] = (uint8_t)(DISPLAY_BASE_CONFIG_SIZE >> 8);
+    other_speed[4] = s_active_config[4] = DISPLAY_BASE_INTERFACE_COUNT;
+}
+
 static void usb_display_set_mps(uint8_t *config, uint16_t mps)
 {
     config[DISPLAY_CONFIG_IN_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET] = (uint8_t)mps;
     config[DISPLAY_CONFIG_IN_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET + 1] = (uint8_t)(mps >> 8);
     config[DISPLAY_CONFIG_OUT_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET] = (uint8_t)mps;
     config[DISPLAY_CONFIG_OUT_OFFSET + DISPLAY_ENDPOINT_MPS_OFFSET + 1] = (uint8_t)(mps >> 8);
-    unsigned int audio_end = DISPLAY_CONFIG_SIZE - USB_CAMERA_DESCRIPTOR_SIZE;
+    unsigned int audio_end = DISPLAY_BASE_CONFIG_SIZE;
     config[audio_end - USB_AUDIO_DESCRIPTOR_SIZE - 1] = mps == DISPLAY_HS_MPS ? 6 : 4;
     unsigned int speaker_end = audio_end - USB_MIC_DESCRIPTOR_SIZE;
     config[audio_end - AUDIO_SIZEOF_CS_EP_GENERAL_DESC - 3] = mps == DISPLAY_HS_MPS ? 4 : 1;
     config[speaker_end - 9] = mps == DISPLAY_HS_MPS ? 4 : 1;
     config[speaker_end - AUDIO_V2_AS_DESCRIPTOR_INIT_LEN - 1] = mps == DISPLAY_HS_MPS ? 7 : 8;
-    config[DISPLAY_CONFIG_SIZE - 1] = mps == DISPLAY_HS_MPS ? 2 : 1;
+    size_t length = (size_t)config[2] | (size_t)config[3] << 8;
+    if (length == DISPLAY_CONFIG_SIZE) {
+        config[DISPLAY_CONFIG_SIZE - 1] = mps == DISPLAY_HS_MPS ? 2 : 1;
+    }
 }
 
 static void usb_display_reset_frame(void)
@@ -239,7 +266,7 @@ static void usb_display_event(uint8_t event, void *arg)
         s_open_iso_endpoints = 0;
         uint8_t power = *(volatile const uint8_t *)(SOC_USB_REG_BASE + MUSB_POWER_OFFSET);
         bool high_speed = (power & MUSB_POWER_HSMODE) != 0;
-        usb_display_set_mps(s_descriptors.config, high_speed ? DISPLAY_HS_MPS : DISPLAY_FS_MPS);
+        usb_display_set_mps(s_active_config, high_speed ? DISPLAY_HS_MPS : DISPLAY_FS_MPS);
         usb_display_set_mps(s_descriptors.other_speed_config, high_speed ? DISPLAY_FS_MPS : DISPLAY_HS_MPS);
         s_configured = false;
         usb_display_reset_frame();
@@ -289,18 +316,25 @@ bk_err_t usb_display_init(void)
     static bool registered;
 
     if (!registered) {
+        bool has_camera = usb_camera_available();
         usb_display_write_string(s_descriptors.manufacturer, sizeof(s_descriptors.manufacturer), DISPLAY_MANUFACTURER);
         usb_display_write_string(s_descriptors.product, sizeof(s_descriptors.product), DISPLAY_PRODUCT);
         usb_display_write_string(s_descriptors.serial, sizeof(s_descriptors.serial), DISPLAY_SERIAL);
         usb_display_write_string(s_descriptors.audio, sizeof(s_descriptors.audio), DISPLAY_AUDIO_NAME);
         usb_display_write_string(s_descriptors.mic, sizeof(s_descriptors.mic), DISPLAY_MIC_NAME);
-        usb_display_write_string(s_descriptors.camera, sizeof(s_descriptors.camera), DISPLAY_CAMERA_NAME);
-        usbd_desc_register(s_descriptors.device);
+        if (has_camera) {
+            usb_display_write_string(s_descriptors.camera, sizeof(s_descriptors.camera), DISPLAY_CAMERA_NAME);
+        } else {
+            usb_display_omit_camera();
+        }
+        usbd_desc_register((const uint8_t *)&s_descriptors);
         usbd_add_interface(&s_display_interface);
         usbd_add_endpoint(&s_display_out);
         usb_touch_register();
         usb_audio_register();
-        usb_camera_register();
+        if (has_camera) {
+            usb_camera_register();
+        }
         registered = true;
     }
 

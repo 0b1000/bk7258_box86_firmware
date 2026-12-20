@@ -24,7 +24,7 @@ make run PORT=/dev/ttyUSB0
 
 在 Windows 的「设置 → 系统 → 声音 → 输入」中选择 **Box86 Microphone**。摄像头可在相机或会议软件中选择 **Box86 Camera**。麦克风在 USB 上提供 48 kHz、16 位单声道 PCM，摄像头提供 640×480、15 FPS 的 MJPEG。先在本机「隐私模式」中开启相应设备，主机打开输入时固件才采集。
 
-摄像头关闭时，仍可在电脑上打开 **Box86 Camera**，画面会显示「隐私模式 · 摄像头已关闭」。开启后，同一个预览会切换到实时画面。
+检测到摄像头时，隐私开关关闭后仍可在电脑上打开 **Box86 Camera**，画面会显示「隐私模式 · 摄像头已关闭」。开启后，同一个预览会切换到实时画面。固件在开机时检测摄像头。未检测到摄像头时，本机摄像头开关灰显且不可点击，USB 也不会枚举摄像头功能。接入摄像头后需重启 Box86。
 
 ## 隐私模式
 
@@ -52,4 +52,4 @@ Linux 上可以用 `lsusb -d 303a:2986` 检查枚举。使用上游 xfz1986 DRM 
 
 每个全帧包含 16 字节协议头和 460800 字节像素数据。头部的类型为 RGB565（0），坐标为 `(0, 0)`，宽高为 480×480，`payload_total` 为像素数据的字节数。发送端应在每个帧传输末尾产生短包。接收端校验帧类型、尺寸和长度后交给 LCD，保留上一帧直到收到下一张有效全帧。[CherryUSB Display 参考](https://github.com/cherry-embedded/CherryUSB/blob/master/demo/display/usbdisplay_template.c)
 
-扬声器使用 USB Audio Class 2.0。接口 2 控制音量和静音，通过中断 IN `0x87` 通知主机。接口 3 通过等时 OUT `0x04` 接收播放 PCM。麦克风使用 USB Audio Class 1.0，接口 4 负责控制，接口 5 通过等时 IN `0x85` 发送 PCM。UVC 1.0 使用接口 6 控制摄像头，接口 7 通过等时 IN `0x86` 发送 MJPEG。
+扬声器使用 USB Audio Class 2.0。接口 2 控制音量和静音，通过中断 IN `0x87` 通知主机。接口 3 通过等时 OUT `0x04` 接收播放 PCM。麦克风使用 USB Audio Class 1.0，接口 4 负责控制，接口 5 通过等时 IN `0x85` 发送 PCM。检测到摄像头时，UVC 1.0 使用接口 6 控制摄像头，接口 7 通过等时 IN `0x86` 发送 MJPEG。

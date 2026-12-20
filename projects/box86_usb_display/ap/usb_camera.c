@@ -7,6 +7,7 @@
 #include <driver/gpio.h>
 #include <driver/i2c.h>
 #include <os/os.h>
+#include "dvp_private.h"
 #include "frame_buffer.h"
 #include "spinlock.h"
 #include "tp_chsc5xxx.h"
@@ -26,6 +27,7 @@ extern const uint8_t usb_camera_privacy_start[];
 extern const uint8_t usb_camera_privacy_end[];
 
 static beken_semaphore_t s_camera_ready;
+static bool s_camera_available;
 static SPINLOCK_SECTION volatile spinlock_t s_camera_lock = SPIN_LOCK_INIT;
 static frame_buffer_t *s_frames[CAMERA_FRAME_COUNT];
 static unsigned int s_free_frames;
@@ -317,32 +319,49 @@ static void restore_touch_bus(void)
     BK_LOG_ON_ERR(bk_i2c_init(BSP_TP_CHSC5XXX_I2C_ID, &cfg));
 }
 
-static bk_camera_ctlr_handle_t camera_open(void)
-{
-    bk_dvp_ctlr_config_t cfg = {
-        .config = {
-            .i2c_config = { .id = I2C_ID_1, .scl_pin = 0, .sda_pin = 1, .baud_rate = I2C_BAUD_RATE_100KHZ },
-            .reset_pin = GPIO_50,
-            .pwdn_pin = 0xff,
-            .io_config = {
-                .data_width = SENSOR_BITS_WIDTH_8BIT,
-                .data_pin = {32, 33, 34, 35, 36, 37, 38, 39},
-                .vsync_pin = 31, .hsync_pin = 30, .xclk_pin = 27, .pclk_pin = 29,
-            },
-            .clk_source = MCLK_24M,
-            .img_format = IMAGE_MJPEG,
-            .width = USB_CAMERA_WIDTH,
-            .height = USB_CAMERA_HEIGHT,
-            .fps = FPS15,
-        },
-        .cbs = &s_callbacks,
-    };
+static const bk_dvp_config_t s_dvp_config = {
+    .i2c_config = { .id = I2C_ID_1, .scl_pin = 0, .sda_pin = 1, .baud_rate = I2C_BAUD_RATE_100KHZ },
+    .reset_pin = GPIO_50,
+    .pwdn_pin = 0xff,
+    .io_config = {
+        .data_width = SENSOR_BITS_WIDTH_8BIT,
+        .data_pin = {32, 33, 34, 35, 36, 37, 38, 39},
+        .vsync_pin = 31, .hsync_pin = 30, .xclk_pin = 27, .pclk_pin = 29,
+    },
+    .clk_source = MCLK_24M,
+    .img_format = IMAGE_MJPEG,
+    .width = USB_CAMERA_WIDTH,
+    .height = USB_CAMERA_HEIGHT,
+    .fps = FPS15,
+};
 
+static const dvp_sensor_config_t *camera_detect(bk_dvp_config_t *cfg)
+{
     bk_gpio_set_output_high(CAMERA_POWER_GPIO);
     rtos_delay_milliseconds(20);
     box86_touch_bus_lock();
+    return bk_dvp_detect(cfg);
+}
+
+static void camera_end_probe(bk_dvp_config_t *cfg)
+{
+#ifndef CONFIG_GPIO_DEFAULT_SET_SUPPORT
+    dvp_camera_io_deinit(&cfg->io_config);
+#else
+    (void)cfg;
+#endif
+    dvp_camera_mclk_disable();
+    bk_gpio_set_output_low(CAMERA_POWER_GPIO);
+    restore_touch_bus();
+    box86_touch_bus_unlock();
+}
+
+static bk_camera_ctlr_handle_t camera_open(void)
+{
+    bk_dvp_ctlr_config_t cfg = { .config = s_dvp_config, .cbs = &s_callbacks };
+
     bk_camera_ctlr_handle_t handle = NULL;
-    const dvp_sensor_config_t *sensor = bk_dvp_detect(&cfg.config);
+    const dvp_sensor_config_t *sensor = camera_detect(&cfg.config);
     if (sensor != NULL && (sensor->ppi_cap & PPI_CAP_640X480)) {
         cfg.config.clk_source = sensor->clk;
         if (!(sensor->fps_cap & FPS15)) {
@@ -358,9 +377,7 @@ static bk_camera_ctlr_handle_t camera_open(void)
             bk_camera_delete(handle);
         }
     }
-    restore_touch_bus();
-    box86_touch_bus_unlock();
-    bk_gpio_set_output_low(CAMERA_POWER_GPIO);
+    camera_end_probe(&cfg.config);
     BK_LOGE(TAG, "Camera open failed, sensor=%s\r\n", sensor != NULL ? sensor->name : "none");
     return NULL;
 }
@@ -393,10 +410,24 @@ static void camera_worker(beken_thread_arg_t arg)
     }
 }
 
+bool usb_camera_available(void)
+{
+    return __atomic_load_n(&s_camera_available, __ATOMIC_ACQUIRE);
+}
+
 bk_err_t usb_camera_init(void)
 {
     BK_RETURN_ON_ERR(bk_gpio_enable_output(CAMERA_POWER_GPIO));
     BK_RETURN_ON_ERR(bk_gpio_set_output_low(CAMERA_POWER_GPIO));
+
+    bk_dvp_config_t cfg = s_dvp_config;
+    const dvp_sensor_config_t *sensor = camera_detect(&cfg);
+    camera_end_probe(&cfg);
+    if (sensor == NULL || !(sensor->ppi_cap & PPI_CAP_640X480)) {
+        BK_LOGI(TAG, "No supported camera detected\r\n");
+        return BK_OK;
+    }
+
     BK_RETURN_ON_ERR(rtos_init_semaphore(&s_camera_ready, 1));
     bk_err_t ret = BK_ERR_NO_MEM;
     for (unsigned int i = 0; i < CAMERA_FRAME_COUNT; ++i) {
@@ -408,6 +439,7 @@ bk_err_t usb_camera_init(void)
     }
     ret = rtos_create_thread(NULL, BEKEN_DEFAULT_WORKER_PRIORITY, "usb_camera", camera_worker, 3072, NULL);
     if (ret == BK_OK) {
+        __atomic_store_n(&s_camera_available, true, __ATOMIC_RELEASE);
         return BK_OK;
     }
 failed:

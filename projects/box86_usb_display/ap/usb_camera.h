@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdbool.h>
+
 #include <common/bk_err.h>
 #include <components/cherryusb/usb_video.h>
 
@@ -30,4 +32,5 @@
     USB_ENDPOINT_DESCRIPTOR_INIT(USB_CAMERA_EP, 0x05, USB_CAMERA_PACKET_SIZE, interval)
 
 bk_err_t usb_camera_init(void);
+bool usb_camera_available(void);
 void usb_camera_register(void);

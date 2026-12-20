@@ -8,6 +8,7 @@
 #include "cli.h"
 #include "lcd_backlight.h"
 #include "usb_audio.h"
+#include "usb_camera.h"
 #include "usb_panel.h"
 #include "usb_osd_art.h"
 
@@ -31,6 +32,7 @@
 #define SLIDER_HEIGHT 86U
 #define SLIDER_LEFT 46U
 #define SLIDER_WIDTH (USB_PANEL_WIDTH - 2U * SLIDER_LEFT)
+#define CAMERA_AVAILABLE (1U << 3)
 
 static uint32_t s_state = 100U << BRIGHTNESS_SHIFT;
 static beken_mutex_t s_brightness_lock;
@@ -45,6 +47,9 @@ uint32_t usb_osd_state(void)
     uint32_t state = menu_state();
     if (state & USB_OSD_MENU_OPEN) {
         state |= usb_audio_volume_percent() << VOLUME_SHIFT;
+        if (usb_camera_available()) {
+            state |= CAMERA_AVAILABLE;
+        }
     }
     return state;
 }
@@ -95,7 +100,7 @@ static void privacy_command(char *out, int size, int argc, char **argv)
     if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0)) {
         uint32_t state = menu_state();
         snprintf(out, size, "camera=%s mic=%s brightness=%u volume=%u menu=%s\r\n",
-                 state & (1U << USB_OSD_CAMERA) ? "on" : "off",
+                 !usb_camera_available() ? "unavailable" : (state & (1U << USB_OSD_CAMERA) ? "on" : "off"),
                  state & (1U << USB_OSD_MICROPHONE) ? "on" : "off",
                  (unsigned int)((state >> BRIGHTNESS_SHIFT) & LEVEL_MASK),
                  usb_audio_volume_percent(), state & USB_OSD_MENU_OPEN ? "open" : "closed");
@@ -106,6 +111,10 @@ static void privacy_command(char *out, int size, int argc, char **argv)
         if (on || strcmp(argv[2], "off") == 0) {
             for (unsigned int i = 0; i < USB_OSD_FEATURE_COUNT; ++i) {
                 if (strcmp(argv[1], features[i]) == 0) {
+                    if (i == USB_OSD_CAMERA && !usb_camera_available()) {
+                        snprintf(out, size, "camera=unavailable\r\n");
+                        return;
+                    }
                     uint32_t mask = 1U << i;
                     set_state_bits(mask, on ? mask : 0);
                     snprintf(out, size, "%s=%s\r\n", features[i], on ? "on" : "off");
@@ -292,7 +301,10 @@ bool usb_osd_touch_frame(const tp_data_t *points, size_t count)
                 action = CLOSE;
             } else if (y >= ROW_TOP && y < ROW_TOP + USB_OSD_FEATURE_COUNT * ROW_HEIGHT &&
                        (y - ROW_TOP) % ROW_HEIGHT < ROW_HEIGHT - 7) {
-                action = TOGGLE_FIRST + (y - ROW_TOP) / ROW_HEIGHT;
+                unsigned int feature = (y - ROW_TOP) / ROW_HEIGHT;
+                if (feature != USB_OSD_CAMERA || usb_camera_available()) {
+                    action = TOGGLE_FIRST + feature;
+                }
             } else if (y >= BRIGHTNESS_TOP && y < BRIGHTNESS_TOP + SLIDER_HEIGHT) {
                 action = BRIGHTNESS;
             } else if (y >= VOLUME_TOP && y < VOLUME_TOP + SLIDER_HEIGHT) {
@@ -316,6 +328,8 @@ static const uint16_t card = RGB565(24, 33, 49);
 static const uint16_t control = RGB565(39, 52, 75);
 static const uint16_t text_color = RGB565(242, 248, 255);
 static const uint16_t muted = RGB565(168, 184, 206);
+static const uint16_t disabled_control = RGB565(46, 46, 46);
+static const uint16_t disabled_text = RGB565(112, 112, 112);
 static const uint16_t accent = RGB565(101, 231, 198);
 static const uint16_t accent_surface = RGB565(23, 61, 61);
 
@@ -425,16 +439,19 @@ void usb_osd_draw(uint16_t *pixels, uint32_t state)
 
     for (unsigned int i = 0; i < USB_OSD_FEATURE_COUNT; ++i) {
         unsigned int y = ROW_TOP + i * ROW_HEIGHT;
-        bool enabled = (state & (1U << i)) != 0;
-        uint16_t icon_bg = enabled ? accent_surface : control;
+        bool available = i != USB_OSD_CAMERA || (state & CAMERA_AVAILABLE);
+        bool enabled = available && (state & (1U << i));
+        uint16_t inactive_bg = available ? control : disabled_control;
+        uint16_t inactive_ink = available ? muted : disabled_text;
+        uint16_t icon_bg = enabled ? accent_surface : inactive_bg;
         rounded(pixels, CARD_LEFT, y, CARD_WIDTH, ROW_HEIGHT - 7, 17, card);
         rounded(pixels, 40, y + 13, 38, 38, 11, icon_bg);
-        draw_mask(pixels, 47, y + 20, icons[i], icon_bg, enabled ? accent : muted);
-        draw_mask(pixels, 93, y + 19, names[i], card, text_color);
-        draw_mask(pixels, 333, y + 23, enabled ? &on_mask : &off_mask, card, enabled ? accent : muted);
-        rounded(pixels, 380, y + 17, 60, 30, 15, enabled ? accent : control);
+        draw_mask(pixels, 47, y + 20, icons[i], icon_bg, enabled ? accent : inactive_ink);
+        draw_mask(pixels, 93, y + 19, names[i], card, available ? text_color : disabled_text);
+        draw_mask(pixels, 333, y + 23, enabled ? &on_mask : &off_mask, card, enabled ? accent : inactive_ink);
+        rounded(pixels, 380, y + 17, 60, 30, 15, enabled ? accent : inactive_bg);
         rounded(pixels, enabled ? 413 : 384, y + 21, 22, 22, 11,
-                enabled ? accent_surface : muted);
+                enabled ? accent_surface : inactive_ink);
     }
 
     slider(pixels, BRIGHTNESS_TOP, &brightness_mask, &brightness_icon_mask,
