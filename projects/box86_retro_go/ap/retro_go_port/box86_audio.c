@@ -36,7 +36,7 @@ static bool speaker_init(int device, int sample_rate)
     config.play_mode = AUDIO_PLAY_MODE_DIFFEN;
     // The SDK playback thread drains an internal, bounded ring into DAC DMA.
     config.frame_size = ((sample_rate / 100 + 1) & ~1) * sizeof(int16_t);
-    config.pool_size = config.frame_size * 4;
+    config.pool_size = config.frame_size * 6;
 
     bk_gpio_disable_input(PA_GPIO);
     bk_gpio_enable_output(PA_GPIO);

@@ -24,3 +24,4 @@ void box86_input_set_touch_layout(box86_touch_direction_t direction, box86_touch
 void box86_input_set_overlay_visible(bool visible);
 bool box86_input_overlay_visible(void);
 void box86_input_draw_overlay(uint16_t *buffer, unsigned stride);
+void box86_input_draw_overlay_region(uint16_t *buffer, unsigned stride, unsigned y_origin);

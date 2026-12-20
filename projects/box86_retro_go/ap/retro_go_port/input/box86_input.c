@@ -247,7 +247,7 @@ void box86_input_set_touch_layout(box86_touch_direction_t direction, box86_touch
     if (input_lock) {
         rtos_unlock_mutex(&input_lock);
         if (changed) {
-            box86_display_refresh();
+            box86_display_invalidate_overlay();
         }
     }
 }
@@ -329,7 +329,7 @@ static void submit_touch(const box86_touch_point_t *points, size_t count)
                    stick_x != previous_stick_x || stick_y != previous_stick_y;
     rtos_unlock_mutex(&input_lock);
     if (changed) {
-        box86_display_refresh();
+        box86_display_invalidate_overlay();
     }
 }
 
@@ -393,7 +393,7 @@ void box86_input_set_game_mode(bool game)
     }
     rtos_unlock_mutex(&input_lock);
     if (changed) {
-        box86_display_refresh();
+        box86_display_invalidate_overlay();
     }
 }
 
@@ -411,7 +411,7 @@ void box86_input_set_overlay_visible(bool visible)
     }
     rtos_unlock_mutex(&input_lock);
     if (changed) {
-        box86_display_refresh();
+        box86_display_invalidate_overlay();
     }
 }
 
@@ -557,14 +557,15 @@ static void draw_mask(uint16_t *buffer, unsigned stride, unsigned cx, unsigned c
     }
 }
 
-static void draw_direction(uint16_t *buffer, unsigned stride, const virtual_key_t *key,
-                           bool down)
+static void draw_direction(uint16_t *buffer, unsigned stride, unsigned y_origin,
+                           const virtual_key_t *key, bool down)
 {
+    unsigned ky = key->y - y_origin;
     unsigned cx = key->x + key->width / 2;
-    unsigned cy = key->y + key->height / 2;
-    rounded(buffer, stride, key->x + 1, key->y + 2, key->width - 2, key->height - 3,
+    unsigned cy = ky + key->height / 2;
+    rounded(buffer, stride, key->x + 1, ky + 2, key->width - 2, key->height - 3,
             corner_8, 8, SHADOW);
-    unsigned y = key->y + (down ? 4 : 1);
+    unsigned y = ky + (down ? 4 : 1);
     rounded(buffer, stride, key->x + 1, y, key->width - 2, key->height - 5,
             corner_8, 8, down ? RGB565(0xecc18a) : RGB565(0x65717a));
     uint16_t face = down ? RGB565(0xdbab74) : RGB565(0x485461);
@@ -587,13 +588,14 @@ static void draw_circle(uint16_t *buffer, unsigned stride, int x, int y,
             radius * 2, radius * 2, corners, radius, color);
 }
 
-static void draw_stick(uint16_t *buffer, unsigned stride, int dx, int dy)
+static void draw_stick(uint16_t *buffer, unsigned stride, unsigned y_origin, int dx, int dy)
 {
-    draw_circle(buffer, stride, STICK_CENTER_X, STICK_CENTER_Y, corner_58, STICK_BASE_RADIUS,
+    int base_y = STICK_CENTER_Y - (int)y_origin;
+    draw_circle(buffer, stride, STICK_CENTER_X, base_y, corner_58, STICK_BASE_RADIUS,
                 RGB565(0x53616c));
-    draw_circle(buffer, stride, STICK_CENTER_X, STICK_CENTER_Y, corner_52, 52, RGB565(0x151e28));
+    draw_circle(buffer, stride, STICK_CENTER_X, base_y, corner_52, 52, RGB565(0x151e28));
     int x = STICK_CENTER_X + dx;
-    int y = STICK_CENTER_Y + dy;
+    int y = base_y + dy;
     bool moved = dx || dy;
     draw_circle(buffer, stride, x, y + 3, corner_29, 29, SHADOW);
     draw_circle(buffer, stride, x, y, corner_29, 29,
@@ -604,8 +606,8 @@ static void draw_stick(uint16_t *buffer, unsigned stride, int dx, int dy)
                 moved ? RGB565(0xe0b682) : RGB565(0x53616e));
 }
 
-static void draw_action(uint16_t *buffer, unsigned stride, const action_key_t *button,
-                        uint32_t held, bool compact)
+static void draw_action(uint16_t *buffer, unsigned stride, unsigned y_origin,
+                        const action_key_t *button, uint32_t held, bool compact)
 {
     uint16_t edge;
     uint16_t face;
@@ -642,21 +644,22 @@ static void draw_action(uint16_t *buffer, unsigned stride, const action_key_t *b
     unsigned radius = compact ? 21 : ACTION_AB_RADIUS;
     unsigned face_radius = compact ? 17 : 22;
     unsigned shadow_offset = compact ? (down ? 1 : 3) : (down ? 0 : 1);
-    int face_y = button->y + (compact ? 1 : 0);
+    int by = button->y - (int)y_origin;
+    int face_y = by + (compact ? 1 : 0);
     const corner_row_t *outline = compact ? corner_21 : corner_26;
     const corner_row_t *inside = compact ? corner_17 : corner_22;
-    draw_circle(buffer, stride, button->x, button->y + shadow_offset, outline, radius, SHADOW);
-    draw_circle(buffer, stride, button->x, button->y, outline, radius, down ? INK : edge);
+    draw_circle(buffer, stride, button->x, by + (int)shadow_offset, outline, radius, SHADOW);
+    draw_circle(buffer, stride, button->x, by, outline, radius, down ? INK : edge);
     draw_circle(buffer, stride, button->x, face_y, inside, face_radius, down ? active : face);
     draw_mask(buffer, stride, button->x, face_y, label, down ? active : face,
               down ? ACTIVE_INK : INK, 0);
 }
 
-static void draw_system_key(uint16_t *buffer, unsigned stride, const virtual_key_t *key,
-                            bool down)
+static void draw_system_key(uint16_t *buffer, unsigned stride, unsigned y_origin,
+                            const virtual_key_t *key, bool down)
 {
     unsigned cx = key->x + key->width / 2;
-    unsigned cy = key->y + key->height / 2;
+    unsigned cy = (key->y - y_origin) + key->height / 2;
     unsigned x = key->x + 3;
     unsigned y = cy - SYSTEM_CAP_HEIGHT / 2 + (down ? 2 : 0);
     unsigned width = key->width - 6;
@@ -686,7 +689,7 @@ static void draw_system_key(uint16_t *buffer, unsigned stride, const virtual_key
     draw_mask(buffer, stride, cx + (menu ? 8 : 0), y + SYSTEM_CAP_HEIGHT / 2, label, face, ink, 0);
 }
 
-static void draw_action_pad(uint16_t *buffer, unsigned stride, uint32_t held,
+static void draw_action_pad(uint16_t *buffer, unsigned stride, unsigned y_origin, uint32_t held,
                             box86_touch_actions_t actions)
 {
     bool compact = actions == BOX86_TOUCH_ABXY;
@@ -695,21 +698,22 @@ static void draw_action_pad(uint16_t *buffer, unsigned stride, uint32_t held,
                            : sizeof(action_keys_ab) / sizeof(action_keys_ab[0]);
 
     for (size_t i = 0; i < count; ++i) {
-        draw_action(buffer, stride, &keys[i], held, compact);
+        draw_action(buffer, stride, y_origin, &keys[i], held, compact);
     }
 }
 
-static void draw_dpad(uint16_t *buffer, unsigned stride, uint32_t held)
+static void draw_dpad(uint16_t *buffer, unsigned stride, unsigned y_origin, uint32_t held)
 {
     for (size_t i = 0; i < sizeof(direction_keys) / sizeof(direction_keys[0]); ++i) {
         uint32_t key = direction_keys[i].key;
-        draw_direction(buffer, stride, &direction_keys[i], (held & key) == key);
+        draw_direction(buffer, stride, y_origin, &direction_keys[i], (held & key) == key);
     }
 }
 
-void box86_input_draw_overlay(uint16_t *buffer, unsigned stride)
+void box86_input_draw_overlay_region(uint16_t *buffer, unsigned stride, unsigned y_origin)
 {
-    if (!buffer || stride < BOX86_INPUT_WIDTH || !input_lock) {
+    if (!buffer || stride < BOX86_INPUT_WIDTH || !input_lock ||
+        y_origin > BOX86_INPUT_OVERLAY_Y) {
         return;
     }
 
@@ -722,23 +726,31 @@ void box86_input_draw_overlay(uint16_t *buffer, unsigned stride)
     int dy = stick_y;
     rtos_unlock_mutex(&input_lock);
 
+    unsigned base_y = BOX86_INPUT_OVERLAY_Y - y_origin;
+    unsigned height = BOX86_INPUT_HEIGHT - BOX86_INPUT_OVERLAY_Y;
+
     if (!visible) {
-        draw_system_key(buffer, stride, &show_key, false);
+        fill(buffer, stride, 0, base_y, BOX86_INPUT_WIDTH, height, 0);
+        draw_system_key(buffer, stride, y_origin, &show_key, false);
         return;
     }
 
-    fill(buffer, stride, 0, BOX86_INPUT_OVERLAY_Y, BOX86_INPUT_WIDTH,
-         BOX86_INPUT_HEIGHT - BOX86_INPUT_OVERLAY_Y, PANEL);
-    draw_action_pad(buffer, stride, held, actions);
-    fill(buffer, stride, 0, BOX86_INPUT_OVERLAY_Y, BOX86_INPUT_WIDTH, 2, SHADOW);
-    fill(buffer, stride, 0, BOX86_INPUT_OVERLAY_Y + 2, BOX86_INPUT_WIDTH, 1,
-         RGB565(0x55616b));
+    fill(buffer, stride, 0, base_y, BOX86_INPUT_WIDTH, height, PANEL);
+    draw_action_pad(buffer, stride, y_origin, held, actions);
+    fill(buffer, stride, 0, base_y, BOX86_INPUT_WIDTH, 2, SHADOW);
+    fill(buffer, stride, 0, base_y + 2, BOX86_INPUT_WIDTH, 1, RGB565(0x55616b));
     if (direction == BOX86_TOUCH_JOYSTICK) {
-        draw_stick(buffer, stride, dx, dy);
+        draw_stick(buffer, stride, y_origin, dx, dy);
     } else {
-        draw_dpad(buffer, stride, held);
+        draw_dpad(buffer, stride, y_origin, held);
     }
     for (size_t i = 0; i < sizeof(system_keys) / sizeof(system_keys[0]); ++i) {
-        draw_system_key(buffer, stride, &system_keys[i], (held & system_keys[i].key) != 0);
+        draw_system_key(buffer, stride, y_origin, &system_keys[i],
+                        (held & system_keys[i].key) != 0);
     }
+}
+
+void box86_input_draw_overlay(uint16_t *buffer, unsigned stride)
+{
+    box86_input_draw_overlay_region(buffer, stride, 0);
 }
