@@ -29,6 +29,9 @@ void box86_display_end(void);
 uint16_t *box86_display_begin_frame(bool full_viewport);
 uint16_t *box86_display_draw_buffer(void);
 void box86_display_set_viewport(int left, int top, int width, int height, bool has_border);
+void box86_display_blit_strip_async(const uint16_t *src_sram, int src_stride_px,
+                                    int dst_x, int dst_y, int width, int height);
+void box86_display_blit_wait(void);
 void box86_display_clear_rect_le(int x, int y, int width, int height, uint16_t color_le);
 void box86_display_write_rect_le(int x, int y, int width, int height, int stride_bytes, const uint16_t *pixels_le);
 void box86_display_set_window(int x, int y, int width, int height);

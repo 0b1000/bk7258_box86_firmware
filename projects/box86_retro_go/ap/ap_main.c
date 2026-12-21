@@ -31,16 +31,17 @@ static void retro_cli(char *out, int length, int argc, char **argv)
     box86_display_stats_t ds;
     box86_display_get_stats(&ds);
     rg_display_counters_t rc = rg_display_get_counters();
+    unsigned rg_us = rc.fullFrames ? (unsigned)(rc.busyTime / rc.fullFrames) : 0;
+    unsigned dma_op_us = (ds.dma2d_copy_count + ds.dma2d_fill_count)
+                             ? (unsigned)(ds.dma2d_total_us / (ds.dma2d_copy_count + ds.dma2d_fill_count))
+                             : 0;
     snprintf(out, length,
-             "TF=%s heap=%u PSRAM=%u | disp sub=%lu fl=%lu ret=%lu rep=%lu inflight=%lu pres=%d | dma2d c=%lu f=%lu us=%llu | rg full=%u busy_us=%llu\r\n",
-             box86_storage_ready() ? "ready" : "absent",
-             (unsigned)rtos_get_free_heap_size(), (unsigned)rtos_get_psram_free_heap_size(),
-             (unsigned long)ds.submit_count, (unsigned long)ds.flush_count,
-             (unsigned long)ds.retire_count, (unsigned long)ds.replace_count,
-             (unsigned long)ds.in_flight, ds.presented_idx,
+             "heap=%u sc=%d flt=%d rg=%u (%uus/f) | dc=%lu df=%lu dma=%luus/op\r\n",
+             (unsigned)rtos_get_free_heap_size(),
+             (int)rg_display_get_scaling(), (int)rg_display_get_filter(),
+             (unsigned)rc.fullFrames, rg_us,
              (unsigned long)ds.dma2d_copy_count, (unsigned long)ds.dma2d_fill_count,
-             (unsigned long long)ds.dma2d_total_us,
-             (unsigned)rc.fullFrames, (unsigned long long)rc.busyTime);
+             (unsigned long)dma_op_us);
 }
 
 static const struct cli_command commands[] = {

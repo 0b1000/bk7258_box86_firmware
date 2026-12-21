@@ -33,7 +33,7 @@ index 6c7941b..8b10bff 100644
      {&rg_audio_driver_i2s,    0, "Speaker"},
  #endif
 diff --git a/components/retro-go/rg_display.c b/components/retro-go/rg_display.c
-index d1b6eac..7edb8fc 100644
+index d1b6eac..dd34c8b 100644
 --- a/components/retro-go/rg_display.c
 +++ b/components/retro-go/rg_display.c
 @@ -1,6 +1,10 @@
@@ -47,7 +47,19 @@ index d1b6eac..7edb8fc 100644
  #include <stdlib.h>
  #include <string.h>
  
-@@ -38,12 +42,19 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length);
+@@ -14,6 +18,11 @@ static rg_surface_t *border;
+ static rg_display_t display;
+ static int16_t map_viewport_to_source_x[RG_SCREEN_WIDTH + 1];
+ static int16_t map_viewport_to_source_y[RG_SCREEN_HEIGHT + 1];
++#ifdef RG_TARGET_BOX86
++static int16_t filter_x_indices[RG_SCREEN_WIDTH + 1];
++static int filter_x_count;
++static bool filter_x_pair_safe;
++#endif
+ static uint32_t screen_line_checksum[RG_SCREEN_HEIGHT + 1];
+ 
+ #define LINE_IS_REPEATED(Y) (map_viewport_to_source_y[(Y)] == map_viewport_to_source_y[(Y) - 1])
+@@ -38,12 +47,19 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length);
  
  #if RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1 /* ILI9341/ST7789 */
  #include "drivers/display/ili9341.h"
@@ -67,33 +79,23 @@ index d1b6eac..7edb8fc 100644
  static int draw_on_screen_display(int region_start, int region_end)
  {
      static unsigned int area_dirty = 0;
-@@ -94,6 +105,77 @@ static inline unsigned blend_pixels(unsigned a, unsigned b)
+@@ -94,6 +110,116 @@ static inline unsigned blend_pixels(unsigned a, unsigned b)
      // return (((a ^ b) & 0b1101111011110110U) >> 1) + (a & b);
  }
  
 +#ifdef RG_TARGET_BOX86
++#define BOX86_BLIT_STRIP_LINES 16
++
 +static inline unsigned blend_pixels_le(unsigned a, unsigned b)
 +{
-+    if (a == b)
-+        return a;
 +    unsigned s = a ^ b;
 +    return ((s & 0xF7DEU) >> 1) + (a & b) + (s & 0x0821U);
 +}
 +
-+static inline void copy_line_to_psram(uint16_t *dst, const uint16_t *src, int count)
++static inline uint32_t blend_pixels_le_pair(uint32_t a, uint32_t b)
 +{
-+    if (count <= 0)
-+        return;
-+    if (((uintptr_t)dst & 2U) != 0U)
-+    {
-+        *dst++ = *src++;
-+        --count;
-+    }
-+    int words = count >> 1;
-+    if (words > 0)
-+        os_memcpy_word((uint32_t *)dst, (const uint32_t *)src, (uint32_t)(words << 2));
-+    if (count & 1)
-+        dst[words << 1] = src[words << 1];
++    uint32_t s = a ^ b;
++    return ((s & 0xF7DEF7DEU) >> 1) + (a & b) + (s & 0x08210821U);
 +}
 +
 +static inline void render_source_line_le(uint16_t * restrict dst, const void * restrict row,
@@ -103,7 +105,55 @@ index d1b6eac..7edb8fc 100644
 +    if (format == RG_PIXEL_PAL565_LE)
 +    {
 +        const uint8_t *src = (const uint8_t *)row;
-+        for (int xx = 0; xx < draw_width; ++xx)
++        if (filter_x && filter_x_pair_safe && draw_width > 0)
++        {
++            uint32_t prev = palette[src[map_viewport_to_source_x[0]]];
++            dst[0] = (uint16_t)prev;
++            int x = 1;
++            const int count = filter_x_count;
++            for (int fi = 0; fi < count; ++fi)
++            {
++                int fx = filter_x_indices[fi];
++                while (x < fx)
++                {
++                    prev = palette[src[map_viewport_to_source_x[x]]];
++                    dst[x++] = (uint16_t)prev;
++                }
++                uint32_t next = palette[src[map_viewport_to_source_x[fx + 1]]];
++                dst[fx] = (uint16_t)blend_pixels_le(prev, next);
++                dst[fx + 1] = (uint16_t)next;
++                prev = next;
++                x = fx + 2;
++            }
++            while (x < draw_width)
++            {
++                dst[x] = palette[src[map_viewport_to_source_x[x]]];
++                ++x;
++            }
++            return;
++        }
++        int xx = 0;
++        if (((uintptr_t)dst & 2U) != 0U && draw_width > 0)
++        {
++            dst[0] = palette[src[map_viewport_to_source_x[0]]];
++            xx = 1;
++        }
++        for (; xx + 3 < draw_width; xx += 4)
++        {
++            uint32_t p0 = palette[src[map_viewport_to_source_x[xx + 0]]];
++            uint32_t p1 = palette[src[map_viewport_to_source_x[xx + 1]]];
++            uint32_t p2 = palette[src[map_viewport_to_source_x[xx + 2]]];
++            uint32_t p3 = palette[src[map_viewport_to_source_x[xx + 3]]];
++            *(uint32_t *)(dst + xx) = p0 | (p1 << 16);
++            *(uint32_t *)(dst + xx + 2) = p2 | (p3 << 16);
++        }
++        for (; xx + 1 < draw_width; xx += 2)
++        {
++            uint32_t p0 = palette[src[map_viewport_to_source_x[xx + 0]]];
++            uint32_t p1 = palette[src[map_viewport_to_source_x[xx + 1]]];
++            *(uint32_t *)(dst + xx) = p0 | (p1 << 16);
++        }
++        if (xx < draw_width)
 +            dst[xx] = palette[src[map_viewport_to_source_x[xx]]];
 +    }
 +    else if (format & RG_PIXEL_PALETTE)
@@ -133,10 +183,11 @@ index d1b6eac..7edb8fc 100644
 +
 +    if (filter_x)
 +    {
-+        for (int x = 1; x < draw_width - 1; ++x)
++        const int count = filter_x_count;
++        for (int i = 0; i < count; ++i)
 +        {
-+            if (map_viewport_to_source_x[x] == map_viewport_to_source_x[x - 1])
-+                dst[x] = (uint16_t)blend_pixels_le(dst[x - 1], dst[x + 1]);
++            int x = filter_x_indices[i];
++            dst[x] = (uint16_t)blend_pixels_le(dst[x - 1], dst[x + 1]);
 +        }
 +    }
 +}
@@ -145,26 +196,29 @@ index d1b6eac..7edb8fc 100644
  static inline void write_update(const rg_surface_t *update)
  {
      const int64_t time_start = rg_system_timer();
-@@ -127,6 +209,74 @@ static inline void write_update(const rg_surface_t *update)
+@@ -127,6 +253,104 @@ static inline void write_update(const rg_surface_t *update)
      const void *data = update->data + update->offset + (crop_top * stride) + (crop_left * RG_PIXEL_GET_SIZE(format));
      const uint16_t *palette = update->palette;
  
 +#ifdef RG_TARGET_BOX86
-+    uint16_t *fb = box86_display_draw_buffer();
-+    if (!fb || draw_width <= 0 || draw_height <= 0 || draw_width > RG_SCREEN_WIDTH)
++    if (!box86_display_draw_buffer() || draw_width <= 0 || draw_height <= 0 || draw_width > RG_SCREEN_WIDTH)
 +    {
 +        counters.busyTime += rg_system_timer() - time_start;
 +        return;
 +    }
 +
 +    static uint16_t sram_buf[2][RG_SCREEN_WIDTH + 4] __attribute__((aligned(4)));
-+    static uint16_t sram_blend[RG_SCREEN_WIDTH + 4] __attribute__((aligned(4)));
-+    const int phase = (display.screen.margins.left + draw_left) & 1;
-+    uint16_t *lines[2] = { sram_buf[0] + phase, sram_buf[1] + phase };
-+    uint16_t *blend_line = sram_blend + phase;
++    static uint16_t sram_strips[2][BOX86_BLIT_STRIP_LINES * RG_SCREEN_WIDTH] __attribute__((aligned(4)));
++    uint16_t *lines[2] = { sram_buf[0], sram_buf[1] };
++    const int strip_stride = (draw_width + 1) & ~1;
++    const int dst_x = display.screen.margins.left + draw_left;
++    const int dst_y_base = display.screen.margins.top + draw_top;
 +    int cached_src_y[2] = { -1, -1 };
 +    int cur_slot = 0;
-+    int osd_next_call = 20;
++    int strip_slot = 0;
++    int strip_y0 = 0;
++    int strip_row = 0;
++    uint16_t *strip_base = sram_strips[0];
 +
 +    for (int y = 0; y < draw_height; ++y)
 +    {
@@ -183,7 +237,8 @@ index d1b6eac..7edb8fc 100644
 +            }
 +        }
 +
-+        const uint16_t *out_line = lines[cur_slot];
++        uint16_t *strip_dst = strip_base + (size_t)strip_row * (size_t)strip_stride;
++        bool blended = false;
 +        if (filter_y && y > 0 && y + 1 < draw_height && LINE_IS_REPEATED(y))
 +        {
 +            int next_src_y = map_viewport_to_source_y[y + 1];
@@ -198,19 +253,45 @@ index d1b6eac..7edb8fc 100644
 +                }
 +                const uint16_t *lineA = lines[cur_slot];
 +                const uint16_t *lineC = lines[next_slot];
-+                for (int x = 0; x < draw_width; ++x)
-+                    blend_line[x] = (uint16_t)blend_pixels_le(lineA[x], lineC[x]);
-+                out_line = blend_line;
++                int x = 0;
++                for (; x + 3 < draw_width; x += 4)
++                {
++                    uint32_t a0 = *(const uint32_t *)(lineA + x);
++                    uint32_t c0 = *(const uint32_t *)(lineC + x);
++                    uint32_t a1 = *(const uint32_t *)(lineA + x + 2);
++                    uint32_t c1 = *(const uint32_t *)(lineC + x + 2);
++                    *(uint32_t *)(strip_dst + x) = blend_pixels_le_pair(a0, c0);
++                    *(uint32_t *)(strip_dst + x + 2) = blend_pixels_le_pair(a1, c1);
++                }
++                for (; x + 1 < draw_width; x += 2)
++                {
++                    uint32_t a0 = *(const uint32_t *)(lineA + x);
++                    uint32_t c0 = *(const uint32_t *)(lineC + x);
++                    *(uint32_t *)(strip_dst + x) = blend_pixels_le_pair(a0, c0);
++                }
++                if (x < draw_width)
++                    strip_dst[x] = (uint16_t)blend_pixels_le(lineA[x], lineC[x]);
++                blended = true;
 +            }
 +        }
 +
-+        uint16_t *dst = fb + (size_t)(display.screen.margins.top + draw_top + y) * RG_SCREEN_WIDTH +
-+                        display.screen.margins.left + draw_left;
-+        copy_line_to_psram(dst, out_line, draw_width);
++        if (!blended)
++            os_memcpy_word((uint32_t *)strip_dst, (const uint32_t *)lines[cur_slot], (uint32_t)(strip_stride << 1));
 +
-+        if (osd_next_call && draw_top + y >= osd_next_call)
-+            osd_next_call = draw_on_screen_display(0, draw_top + y);
++        ++strip_row;
++        if (strip_row == BOX86_BLIT_STRIP_LINES || y == draw_height - 1)
++        {
++            box86_display_blit_strip_async(strip_base, strip_stride, dst_x, dst_y_base + strip_y0,
++                                           draw_width, strip_row);
++            strip_y0 = y + 1;
++            strip_row = 0;
++            strip_slot ^= 1;
++            strip_base = sram_strips[strip_slot];
++        }
 +    }
++
++    box86_display_blit_wait();
++    draw_on_screen_display(0, display.screen.height);
 +
 +    counters.fullFrames++;
 +    counters.busyTime += rg_system_timer() - time_start;
@@ -220,7 +301,7 @@ index d1b6eac..7edb8fc 100644
      const bool partial_update = RG_SCREEN_PARTIAL_UPDATES;
  
      int lines_per_buffer = LCD_BUFFER_LENGTH / draw_width;
-@@ -258,6 +408,7 @@ static inline void write_update(const rg_surface_t *update)
+@@ -258,6 +482,7 @@ static inline void write_update(const rg_surface_t *update)
      else
          counters.partFrames++;
      counters.busyTime += rg_system_timer() - time_start;
@@ -228,7 +309,33 @@ index d1b6eac..7edb8fc 100644
  }
  
  static void update_viewport_scaling(void)
-@@ -352,9 +503,18 @@ static void display_task(void *arg)
+@@ -312,6 +537,25 @@ static void update_viewport_scaling(void)
+         map_viewport_to_source_x[x] = FLOAT_TO_INT(x * display.viewport.step_x);
+     for (int y = 0; y < screen_height; ++y)
+         map_viewport_to_source_y[y] = FLOAT_TO_INT(y * display.viewport.step_y);
++#ifdef RG_TARGET_BOX86
++    filter_x_count = 0;
++    filter_x_pair_safe = false;
++    if (display.viewport.filter_x)
++    {
++        int limit = RG_MIN(display.viewport.width, screen_width);
++        bool triple = false;
++        for (int x = 1; x < limit - 1; ++x)
++        {
++            if (map_viewport_to_source_x[x] == map_viewport_to_source_x[x - 1])
++            {
++                filter_x_indices[filter_x_count++] = (int16_t)x;
++                if (map_viewport_to_source_x[x + 1] == map_viewport_to_source_x[x])
++                    triple = true;
++            }
++        }
++        filter_x_pair_safe = !triple && limit >= 2;
++    }
++#endif
+ 
+     RG_LOGI("%dx%d@%.3f => %dx%d@%.3f left:%d top:%d step_x:%.2f step_y:%.2f", src_width, src_height,
+             (float)src_width / src_height, new_width, new_height, (float)new_width / new_height,
+@@ -352,9 +596,18 @@ static void display_task(void *arg)
          if (msg.type == RG_TASK_MSG_STOP)
              break;
  
@@ -247,7 +354,7 @@ index d1b6eac..7edb8fc 100644
              // Clear the screen if the viewport doesn't cover the entire screen because garbage could remain on the sides
              if (display.viewport.width < display.screen.width || display.viewport.height < display.screen.height)
              {
-@@ -371,6 +531,7 @@ static void display_task(void *arg)
+@@ -371,6 +624,7 @@ static void display_task(void *arg)
          rg_task_receive(&msg);
  
          lcd_sync();
@@ -255,7 +362,7 @@ index d1b6eac..7edb8fc 100644
      }
  }
  
-@@ -511,8 +672,13 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
+@@ -511,8 +765,13 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
  
  bool rg_display_sync(bool block)
  {
@@ -269,7 +376,7 @@ index d1b6eac..7edb8fc 100644
      return !rg_task_messages_waiting(display_task_queue);
  }
  
-@@ -528,7 +694,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+@@ -528,7 +787,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
      height = RG_MIN(height, display.screen.height - top);
  
      // This can happen when left or top is out of bound
@@ -278,7 +385,7 @@ index d1b6eac..7edb8fc 100644
          return;
  
      // This will work for now because we rarely draw from different threads (so all we need is ensure
-@@ -537,11 +703,24 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+@@ -537,11 +796,24 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
      if (!(flags & RG_DISPLAY_WRITE_NOSYNC))
          rg_display_sync(true);
  
@@ -303,7 +410,7 @@ index d1b6eac..7edb8fc 100644
      lcd_set_window(left + display.screen.margins.left, top + display.screen.margins.top, width, height);
  
      for (size_t y = 0; y < height;)
-@@ -570,14 +749,27 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+@@ -570,14 +842,27 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
      }
  
      lcd_sync();
@@ -331,7 +438,7 @@ index d1b6eac..7edb8fc 100644
          lcd_set_window(left + display.screen.margins.left, top + display.screen.margins.top, width, height);
          while (pixels_remaining > 0)
          {
-@@ -588,12 +780,22 @@ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t co
+@@ -588,12 +873,22 @@ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t co
              lcd_send_buffer(buffer, pixels);
              pixels_remaining -= pixels;
          }
@@ -354,7 +461,7 @@ index d1b6eac..7edb8fc 100644
      // FIXME: Do not ignore left/top...
      int left_offset = -display.screen.margins.left;
      int top_offset = -display.screen.margins.top;
-@@ -607,23 +809,39 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
+@@ -607,23 +902,39 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
  
  void rg_display_clear(uint16_t color_le)
  {
@@ -397,7 +504,7 @@ index d1b6eac..7edb8fc 100644
      config = (rg_display_config_t){
          .backlight = rg_settings_get_number(NS_GLOBAL, SETTING_BACKLIGHT, 80),
          .scaling = rg_settings_get_number(NS_APP, SETTING_SCALING, RG_DISPLAY_SCALING_FIT),
-@@ -632,6 +850,24 @@ void rg_display_init(void)
+@@ -632,6 +943,24 @@ void rg_display_init(void)
          .border_file = rg_settings_get_string(NS_APP, SETTING_BORDER, NULL),
          .custom_zoom = rg_settings_get_number(NS_APP, SETTING_CUSTOM_ZOOM, 1.0),
      };
@@ -2081,3 +2188,19 @@ index 4ea1c6c..b00dd48 100644
      RG_PANIC("Nofrendo died!");
 +#endif
  }
+diff --git a/retro-core/main/shared.h b/retro-core/main/shared.h
+index 49c10e2..7e8a97e 100644
+--- a/retro-core/main/shared.h
++++ b/retro-core/main/shared.h
+@@ -4,7 +4,11 @@
+ 
+ #include <rg_system.h>
+ 
++#ifdef RG_TARGET_BOX86
++#define AUDIO_SAMPLE_RATE   (48000)
++#else
+ #define AUDIO_SAMPLE_RATE   (32000)
++#endif
+ #define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / 50 + 1)
+ 
+ extern uint8_t shared_memory_block_64K[0x10000];

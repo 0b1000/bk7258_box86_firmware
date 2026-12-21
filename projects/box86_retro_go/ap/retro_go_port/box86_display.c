@@ -64,6 +64,8 @@ static bool s_idle_overlay_dirty;
 static bool s_drawing_active;
 static bool s_running;
 static bool s_dma2d_ready;
+static bool s_async_dma2d_active;
+static int64_t s_async_dma2d_t0;
 
 static uint32_t s_stat_submit;
 static uint32_t s_stat_flush;
@@ -470,6 +472,7 @@ static void free_display_buffers(void)
     s_content_seq = 0;
     s_overlay_rendered_gen = 0;
     s_vp_dirty_mask = 0;
+    s_async_dma2d_active = false;
 }
 
 bk_err_t box86_display_init(void)
@@ -693,6 +696,62 @@ void box86_display_end(void)
         __atomic_store_n(&s_drawing_active, false, __ATOMIC_RELEASE);
     }
     rtos_unlock_recursive_mutex(&s_draw_lock);
+}
+
+void box86_display_blit_wait(void)
+{
+    if (!s_async_dma2d_active)
+        return;
+
+    dma2d_wait_locked();
+    __atomic_fetch_add(&s_stat_dma2d_us, (uint32_t)(bk_aon_rtc_get_us() - s_async_dma2d_t0),
+                       __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_stat_dma2d_copy, 1U, __ATOMIC_RELAXED);
+    s_async_dma2d_active = false;
+    rtos_unlock_mutex(&s_dma2d_lock);
+}
+
+void box86_display_blit_strip_async(const uint16_t *src_sram, int src_stride_px,
+                                    int dst_x, int dst_y, int width, int height)
+{
+    if (s_draw_idx < 0 || src_sram == NULL || width <= 0 || height <= 0)
+        return;
+
+    box86_display_blit_wait();
+
+    uint16_t *dst = (uint16_t *)s_frames[s_draw_idx]->frame;
+    if (!s_dma2d_ready || (width * height) < 64) {
+        const uint16_t *srow = src_sram;
+        uint16_t *drow = dst + (size_t)dst_y * BOX86_LCD_WIDTH + dst_x;
+        for (int r = 0; r < height; ++r, srow += src_stride_px, drow += BOX86_LCD_WIDTH)
+            memcpy(drow, srow, (size_t)width * sizeof(uint16_t));
+        return;
+    }
+
+    dma2d_memcpy_pfc_t op = {0};
+    op.mode = DMA2D_M2M;
+    op.input_addr = (char *)src_sram;
+    op.output_addr = (char *)dst;
+    op.src_frame_width = (uint16_t)src_stride_px;
+    op.src_frame_height = (uint16_t)height;
+    op.src_frame_xpos = 0;
+    op.src_frame_ypos = 0;
+    op.input_color_mode = DMA2D_INPUT_RGB565;
+    op.src_pixel_byte = TWO_BYTES;
+    op.dst_frame_width = BOX86_LCD_WIDTH;
+    op.dst_frame_height = BOX86_LCD_HEIGHT;
+    op.dst_frame_xpos = (uint16_t)dst_x;
+    op.dst_frame_ypos = (uint16_t)dst_y;
+    op.output_color_mode = DMA2D_OUTPUT_RGB565;
+    op.dst_pixel_byte = TWO_BYTES;
+    op.dma2d_width = (uint16_t)width;
+    op.dma2d_height = (uint16_t)height;
+
+    rtos_lock_mutex(&s_dma2d_lock);
+    s_async_dma2d_t0 = bk_aon_rtc_get_us();
+    bk_dma2d_memcpy_or_pixel_convert(&op);
+    bk_dma2d_start_transfer();
+    s_async_dma2d_active = true;
 }
 
 void box86_display_clear_rect_le(int x, int y, int width, int height, uint16_t color_le)
