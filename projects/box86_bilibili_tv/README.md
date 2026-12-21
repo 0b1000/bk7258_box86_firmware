@@ -1,143 +1,22 @@
-# BOX86 Bilibili TV
+# BOX86 Bilibili TV（`box86_bilibili_tv`）
 
-[中文](README_CN.md)
+BOX86 Bilibili TV 是面向 **BK7258 BOX86**（16 MiB PSRAM、480×480 RGB 触控屏）的 Bilibili 播放器固件，支持在线浏览与搜索播放（配合局域网转码服务）以及 FAT32 TF 卡本地视频播放。
 
-This firmware runs a Bilibili player on the BK7258 BOX86. Connect to Wi-Fi to browse recommendations and popular videos on the 480×480 touchscreen. The search keyboard supports Pinyin. You can also play compatible MP4 and MOV files from a TF card. If a filename contains a Bilibili video ID, the BOX86 plays that file when you open the matching video card.
+## 文档导航
 
-During playback you can pause, drag the progress bar, or skip 10 seconds in either direction. Tap the video to adjust brightness and volume. You can turn off danmaku or adjust its density and opacity.
+* **普通用户**：请阅读 [USAGE.md](USAGE.md)（刷入固件、TF 卡字体与本地视频、Wi-Fi 与转码服务配置、USB 共享存储与缓存管理）。
+* **开发者 / AI Agent**：请阅读 [DEVELOPMENT.md](DEVELOPMENT.md)（环境依赖、构建烧录、目录与工具脚本、串口调试与验证清单）。
 
-## What you need
+## 核心特性
 
-- A BK7258 BOX86 with 16 MiB of PSRAM, a 480×480 display, and a CHSC5xxx touchscreen.
-- A FAT32 TF card for the font, local videos, settings, and caches.
-- A Linux computer and a data cable or serial adapter for the BOX86 UART0 port.
+* **在线浏览与搜索**：连接 Wi-Fi 后可在 480×480 触控屏上浏览推荐与热门视频，内置支持拼音输入的搜索键盘。
+* **播放控制与弹幕**：播放时支持暂停、拖拽进度条、快进/快退 10 秒、点击调节亮度与音量，以及弹幕开关、密度与不透明度调节。
+* **本地视频与关联播放**：支持从 FAT32 TF 卡播放兼容的 MP4 / MOV 文件；文件名包含对应 B 站视频 ID 时，点击该视频卡片会直接播放本地文件。
+* **局域网转码播放**：搭配 [tools/mjpeg_server.py](tools/mjpeg_server.py) 在 PC 端运行 FFmpeg 转码，并在 TF 卡上分段缓存音视频以便回放与拖拽。
+* **USB 共享存储**：通过 USB1 将 TF 卡挂载为电脑磁盘，方便管理视频与缓存。
 
-## Build and flash
+## 开源致谢
 
-### Download the source
-
-These steps use Ubuntu 22.04. Install Git, then clone the repository and its SDK submodule.
-
-```sh
-sudo apt install git
-git clone --recurse-submodules https://github.com/0b1000/box86_firmware.git
-cd box86_firmware
-```
-
-If you already have the repository, run `git submodule update --init --recursive` from its root to check out the SDK version this project uses.
-
-### Install build dependencies
-
-Install Make, CMake, Ninja, Python, and the ARM cross compiler and libraries.
-
-```sh
-sudo apt install make cmake ninja-build python3 \
-  gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi \
-  libstdc++-arm-none-eabi-newlib
-```
-
-The SDK looks for the toolchain in `/opt/gcc-arm-none-eabi-10.3-2021.10/bin`. The system packages install the `arm-none-eabi-*` tools in `/usr/bin`. If the SDK path does not exist yet, link its toolchain directory to `/usr`.
-
-```sh
-sudo ln -sT /usr /opt/gcc-arm-none-eabi-10.3-2021.10
-```
-
-From the repository root, use `uv` to create and activate `.venv`. Install the Python dependencies for SDK packaging, the serial monitor, and the transcoder together. Run the remaining commands in this environment. In a new terminal, run `. .venv/bin/activate` from the repository root to reactivate it. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
-
-```sh
-uv venv .venv
-. .venv/bin/activate
-uv pip install pycryptodome click future click-option-group \
-  'cryptography>=40' Jinja2 PyYAML cbor2 intelhex pyserial Pillow
-```
-
-### Build the firmware
-
-Run these commands from the repository root. The build writes `build/bk7258/box86_bilibili_tv/package/all-app.bin` in the project directory.
-
-```sh
-cd projects/box86_bilibili_tv
-make bk7258
-```
-
-### Flash and read the boot log
-
-Connect UART0 to your computer. In BKFIL, select the serial port and the `all-app.bin` you just built. After flashing, open a serial monitor at 115200 baud to read the boot log. [Download BKFIL](https://dl.bekencorp.com/tools/bkfil/v4)
-
-Install `bk_loader`, then run the command below from the project directory with `.venv` active. Make builds, flashes, and opens the serial monitor. Replace `/dev/ttyUSB0` with your serial port.
-
-```sh
-make bk7258 run tty PORT=/dev/ttyUSB0
-```
-
-To read the log on its own, run `make tty PORT=/dev/ttyUSB0`. Press `Ctrl+]` to exit. [Serial monitor](../../tools/bk_monitor.py)
-
-## First boot
-
-1. On your computer, check that **the TF card uses FAT32**. If you need to reformat the card, back up its files first, then select FAT32.
-2. Copy `bili-cjk-14.bin` to `bilibili/fonts/` on the TF card. The BOX86 loads the font at boot to display the full Chinese interface. [Download the font](fonts/bili-cjk-14.bin) · [Font documentation](fonts/README.md)
-3. Put a video in the root of the card. Insert the card and power on the BOX86. With no saved Wi-Fi network, it opens the Local tab, labeled "本地". Tap a filename to play it. Pull down at the top of the list to find videos you add later.
-4. Tap the gear in the top right, then select "无线网络" in Settings. Scan for your Wi-Fi network or add it manually. Once connected, the BOX86 saves the settings to the TF card and reconnects at the next boot.
-
-You can select saved connections in both the Wi-Fi and transcoding settings.
-
-### Convert a local video
-
-If an MP4 won't play, make a compatible copy with FFmpeg. This command keeps the aspect ratio, encodes H.264 Baseline at up to 640×480, and converts the audio to AAC-LC.
-
-```sh
-ffmpeg -i input.mp4 \
-  -vf "scale=640:480:force_original_aspect_ratio=decrease:force_divisible_by=2" \
-  -r 24 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -refs 2 \
-  -maxrate 1500k -bufsize 300k -c:a aac -profile:a aac_low \
-  -movflags +faststart box86.mp4
-```
-
-Local H.264 files need progressive video and can use up to three reference frames. For MJPEG in MOV files, the BOX86 has a hardware decoder. Use Baseline JPEG with 4:2:2 sampling and a width divisible by 32. Convert H.264 High Profile files first or play them through the PC transcoder.
-
-## Watch online with a PC transcoder
-
-Your computer runs FFmpeg and the BOX86 plays the resulting video and audio. Both devices need to be on the same local network.
-
-1. Install FFmpeg and put `ffmpeg` on your `PATH`. On the build computer, use the `.venv` you already activated. On a separate computer, run `uv venv .venv` from the repository root there, activate it, then run `uv pip install Pillow`. On Windows PowerShell, activate it with `.\.venv\Scripts\Activate.ps1`.
-2. Start the service from the project directory. It listens on all IPv4 interfaces by default.
-
-   ```sh
-   python tools/mjpeg_server.py
-   ```
-
-3. The server prints the path to its password file. Open the file, then select "转码服务" in Settings on the BOX86. Tap the refresh icon beside nearby services, select your computer, and enter the password. You can also add the service at `http://192.168.1.20:8765/bilibili`. Replace the IP address in the URL with your computer's address.
-4. Open a video from recommendations, popular videos, or search results. If a TF card is present, the BOX86 saves the transcoded video and audio in segments and reads those segments when you replay or seek.
-
-If the service does not appear, check that both devices are on the same local network and that the computer's firewall allows TCP 8765 and UDP 8766. Discovery returns the service port. Connecting and playing require the password. The service generates a password on first launch, or you can set one with `--token`. Use `--bind` to select the HTTP listen address. [Transcoder script](tools/mjpeg_server.py)
-
-## Manage the TF card over USB
-
-Connect the BOX86 USB1 port to your computer. In the Storage section of Settings, turn on "共享存储". The computer has exclusive access to the card while sharing is on. Eject the disk on the computer before turning sharing off. Pull down on the Local tab to rescan the card.
-
-| TF card path | Contents |
-| --- | --- |
-| Card root | MP4 and MOV files |
-| `bilibili/fonts/` | Chinese font |
-| `bilibili/configs/settings.cfg` | Saved connections, passwords, and playback settings |
-| `bilibili/covers/` | Cover images |
-| `bilibili/danmakus/` | Danmaku |
-| `bilibili/videos/` | Transcoded video and audio segments |
-
-Open "缓存管理" in the Storage section to see how much space each cache uses or clear it. The three caches share a 128 MiB limit by default. You can change the limit on the same screen.
-
-## Serial commands
-
-Send commands over UART0 at 115200 baud. Run `ap_cmd app` to list them.
-
-```text
-ap_cmd app config
-ap_cmd app play /sd0/box86.mp4
-ap_cmd app scan wifi
-ap_cmd app scan server
-ap_cmd app cache
-```
-
-## Code credits
-
-The firmware uses the BOX86 template and Beken Armino SMP. LVGL v9 draws the interface. YuzukiHD/zephyr-components provides the Bilibili API signing code and some response parsers. The firmware uses h264bsd to decode H.264 in software. [Bilibili API code](ap/bilibili/api/README.md) · [h264bsd](ap/bilibili/platform/media/decoder/README.md)
+* 基于 `box86_template` 与 Beken Armino SMP（`sdk/bk_avdk_smp`），UI 使用 LVGL v9。
+* Bilibili API 签名与部分解析来自 `YuzukiHD/zephyr-components`（见 [ap/bilibili/api/README.md](ap/bilibili/api/README.md)）。
+* 软件 H.264 解码使用 `h264bsd`（见 [ap/bilibili/platform/media/decoder/README.md](ap/bilibili/platform/media/decoder/README.md)）。
