@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import io
+import ipaddress
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import secrets
 from itertools import chain
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 from socketserver import BaseRequestHandler, UDPServer
@@ -308,6 +310,37 @@ class DiscoveryHandler(BaseRequestHandler):
             sock.sendto(f"BOX86/1 {self.server.stream_port}".encode("ascii"), self.client_address)
 
 
+def list_local_ipv4():
+    """Return deduplicated non-loopback IPv4 addresses, primary route first."""
+    candidates = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            candidates.append(sock.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            candidates.append(info[4][0])
+    except OSError:
+        pass
+
+    result = []
+    seen = set()
+    for addr in candidates:
+        if addr in seen:
+            continue
+        try:
+            ip = ipaddress.IPv4Address(addr)
+        except ipaddress.AddressValueError:
+            continue
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            continue
+        seen.add(addr)
+        result.append(addr)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", nargs="?", help="optional input for the manual /mjpeg endpoint")
@@ -333,6 +366,7 @@ def main():
         token = load_token(args.token, args.token_file)
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    print(f"BOX86 access password: {token}", flush=True)
     if args.token is None:
         print(f"BOX86 access password file: {args.token_file}", flush=True)
 
@@ -349,12 +383,22 @@ def main():
         stack.callback(discovery.shutdown)
         host = server.server_address[0]
         if host == "0.0.0.0":
-            host = "LAN_IP"
-            print("Replace LAN_IP with this computer's local IPv4 address for manual connections.", flush=True)
-        print(f"BOX86 server: http://{host}:{server.server_port}{CARD_PATH}", flush=True)
+            ips = list_local_ipv4()
+            if ips:
+                print("BOX86 server URLs:", flush=True)
+                for ip in ips:
+                    print(f"  http://{ip}:{server.server_port}{CARD_PATH}", flush=True)
+                primary_host = ips[0]
+            else:
+                primary_host = "LAN_IP"
+                print("Replace LAN_IP with this computer's local IPv4 address for manual connections.", flush=True)
+                print(f"BOX86 server: http://{primary_host}:{server.server_port}{CARD_PATH}", flush=True)
+        else:
+            primary_host = host
+            print(f"BOX86 server: http://{primary_host}:{server.server_port}{CARD_PATH}", flush=True)
         print(f"BOX86 discovery: UDP {DISCOVERY_PORT}", flush=True)
         if source is not None:
-            print(f"ap_cmd app stream http://{host}:{server.server_port}{STREAM_PATH}", flush=True)
+            print(f"ap_cmd app stream http://{primary_host}:{server.server_port}{STREAM_PATH}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
