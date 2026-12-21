@@ -10,6 +10,7 @@
 
 #include "usb_audio.h"
 #include "usb_camera.h"
+#include "usb_dma.h"
 #include "usb_panel.h"
 #include "usb_touch.h"
 
@@ -291,22 +292,27 @@ static void usb_display_event(uint8_t event, void *arg)
 {
     switch (event) {
     case USBD_EVENT_RESET: {
+        usb_dma_abort();
         usb_panel_reset_link();
         s_open_iso_endpoints = 0;
         uint8_t power = *(volatile const uint8_t *)(SOC_USB_REG_BASE + MUSB_POWER_OFFSET);
         bool high_speed = (power & MUSB_POWER_HSMODE) != 0;
-        usb_display_set_mps(s_active_config, high_speed ? DISPLAY_HS_MPS : DISPLAY_FS_MPS);
+        uint16_t active_mps = high_speed ? DISPLAY_HS_MPS : DISPLAY_FS_MPS;
+        usb_dma_set_mps(active_mps);
+        usb_display_set_mps(s_active_config, active_mps);
         usb_display_set_mps(s_descriptors.other_speed_config, high_speed ? DISPLAY_FS_MPS : DISPLAY_HS_MPS);
         s_configured = false;
         usb_display_reset_frame();
         break;
     }
     case USBD_EVENT_DISCONNECTED:
+        usb_dma_abort();
         usb_panel_reset_link();
         s_configured = false;
         usb_display_reset_frame();
         break;
     case USBD_EVENT_SUSPEND:
+        usb_dma_abort();
         usb_panel_set_link_active(false);
         break;
     case USBD_EVENT_RESUME:
@@ -320,6 +326,7 @@ static void usb_display_event(uint8_t event, void *arg)
         /* Reopening the only alternate setting also flushes the endpoint FIFO. */
         /* fall through */
     case USBD_EVENT_CONFIGURED:
+        usb_dma_abort();
         usb_display_reset_frame();
         s_configured = usbd_ep_start_read(DISPLAY_OUT_EP, s_rx_chunk, sizeof(s_rx_chunk)) == 0;
         usb_panel_set_link_active(s_configured);
@@ -366,5 +373,9 @@ bk_err_t usb_display_init(void)
         registered = true;
     }
 
-    return bk_usb_open(USB_DEVICE_MODE);
+    bk_err_t ret = bk_usb_open(USB_DEVICE_MODE);
+    if (ret == BK_OK) {
+        ret = usb_dma_init(usb_display_bulk_out);
+    }
+    return ret;
 }
