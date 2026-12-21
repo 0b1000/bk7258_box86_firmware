@@ -31,7 +31,7 @@ bk_loader download -r -i all-app.bin -p /dev/ttyUSB0
     └── saves/    # 自动生成：游戏即时存档
 ```
 
-如果开机后插入或更换了 TF 卡，可在游戏库中点击 **MENU → Options → Launcher options → Refresh TF card** 重新挂载并刷新列表。
+如果开机后插入或更换了 TF 卡，可在游戏库中按住 **SELECT** 再点 **MENU** 打开 **Options**，然后选择 **Launcher options → Refresh TF card** 重新挂载并刷新列表（游戏库中单按 **MENU** 为 **About**）。
 
 ## 3. 屏幕按键与基本操作
 
@@ -44,21 +44,21 @@ bk_loader download -r -i all-app.bin -p /dev/ttyUSB0
 
 ## 4. 菜单与常用设置
 
-在游戏库点击 **MENU**，或在游戏中点击 **MENU → Options**，常用选项如下：
+在游戏库按住 **SELECT** 再点 **MENU**，或在游戏中点击 **MENU → Options**，常用选项如下：
 
 | 选项 | 说明 |
 | --- | --- |
 | **Brightness / Volume / Audio out** | 调整屏幕背光亮度、音量与音频输出 |
-| **Touch direction** | 切换 `D-pad`（十字键）与 `Joystick`（虚拟摇杆） |
-| **Touch action keys** | 切换 `A/B` 两键与 `A/B/X/Y` 四键布局 |
-| **Perf stats** | 开关底部 `MENU` 与 `SELECT`/`START` 之间的性能统计（显示帧率与 CPU 占用） |
-| **Scaling** | 游戏画面缩放模式（如 `Fit` / `Full` / `Off` / `Zoom`） |
-| **Filter** | 画面缩放滤波模式（`Off` / `Horiz` / `Vert` / `Both`） |
-| **Border / Speed** | 边框文件与模拟倍速设置 |
+| **Touch direction** | 切换 `D-pad` 与 `Joystick` |
+| **Touch action keys** | 切换 `A/B` 与 `A/B/X/Y` |
+| **Perf stats** | 开关底部 `MENU` 与 `SELECT`/`START` 之间的性能统计（`On` / `Off`） |
+| **Scaling** | 仅游戏内显示：`Off` / `Fit` / `Full` / `Zoom` |
+| **Filter** | 仅游戏内显示：`Off` / `Horiz` / `Vert` / `Both` |
+| **Border / Speed** | 仅游戏内显示：边框与速度设置 |
 | **Reset settings** | 恢复默认设置 |
 
-* **设置持久化**：上述选项修改后即时生效，退出 Options 时写入 TF 卡 `retro-go/config/`，切换游戏与重启后会自动重新读取。
-* **游戏存档**：在游戏中点击 **MENU** 可打开暂停菜单进行即时存档（Save）、读档（Load）或退出回到游戏库。
+* **设置持久化**：上述选项修改后即时生效，退出 `Options` 时写入 TF 卡 `retro-go/config/`，切换游戏与重启后会自动重新读取。
+* **游戏存档**：在游戏中点击 **MENU** 可打开暂停菜单进行 `Save`、`Load`、`Reset` 或 `Exit` 回到游戏库。
 
 ## 5. 常见问题
 
