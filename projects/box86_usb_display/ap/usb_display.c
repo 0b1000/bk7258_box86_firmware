@@ -61,7 +61,7 @@
     USB_ENDPOINT_DESCRIPTOR_INIT(USB_TOUCH_EP, USB_ENDPOINT_TYPE_INTERRUPT, USB_TOUCH_REPORT_SIZE, \
                                  (mps) == DISPLAY_HS_MPS ? 6 : 4), \
     USB_AUDIO_DESCRIPTORS((mps) == DISPLAY_HS_MPS ? 4 : 1), \
-    USB_CAMERA_DESCRIPTORS((mps) == DISPLAY_HS_MPS ? 2 : 1)
+    USB_CAMERA_DESCRIPTORS(1)
 
 static struct usb_display_descriptors {
     uint8_t device[USB_SIZEOF_DEVICE_DESC];
@@ -189,7 +189,7 @@ static void usb_display_set_mps(uint8_t *config, uint16_t mps)
     config[speaker_end - AUDIO_V2_AS_DESCRIPTOR_INIT_LEN - 1] = mps == DISPLAY_HS_MPS ? 7 : 8;
     size_t length = (size_t)config[2] | (size_t)config[3] << 8;
     if (length == DISPLAY_CONFIG_SIZE) {
-        config[DISPLAY_CONFIG_SIZE - 1] = mps == DISPLAY_HS_MPS ? 2 : 1;
+        config[DISPLAY_CONFIG_SIZE - 1] = 1;
     }
 }
 

@@ -96,7 +96,7 @@ static void camera_complete(image_format_t format, frame_buffer_t *frame, int st
     uint32_t now = rtos_get_time();
     if (s_streaming && usb_osd_enabled(USB_OSD_CAMERA) && format == IMAGE_MJPEG && status == BK_OK &&
         frame->length >= 4 && frame->length <= CONFIG_JPEG_FRAME_SIZE &&
-        (uint32_t)(now - s_last_frame_ms) >= 65) {
+        (uint32_t)(now - s_last_frame_ms) >= 32) {
         if (s_ready_frame != NULL) {
             release_frame(s_ready_frame);
         }
@@ -221,7 +221,7 @@ static void set_stream(bool active)
     spin_lock_irqsave(&s_camera_lock, flags);
     s_streaming = active;
     ++s_generation;
-    s_last_frame_ms = rtos_get_time() - 65;
+    s_last_frame_ms = rtos_get_time() - 32;
     s_privacy_started = false;
     release_tx_frame();
     if (s_ready_frame != NULL) {
@@ -348,7 +348,7 @@ static const bk_dvp_config_t s_dvp_config = {
     .img_format = IMAGE_MJPEG,
     .width = USB_CAMERA_WIDTH,
     .height = USB_CAMERA_HEIGHT,
-    .fps = FPS15,
+    .fps = FPS30,
 };
 
 static const dvp_sensor_config_t *camera_detect(bk_dvp_config_t *cfg)
@@ -378,9 +378,9 @@ static bk_camera_ctlr_handle_t camera_open(void)
 
     bk_camera_ctlr_handle_t handle = NULL;
     const dvp_sensor_config_t *sensor = camera_detect(&cfg.config);
-    if (sensor != NULL && (sensor->ppi_cap & PPI_CAP_640X480)) {
+    if (sensor != NULL && (sensor->ppi_cap & PPI_CAP_1280X720)) {
         cfg.config.clk_source = sensor->clk;
-        if (!(sensor->fps_cap & FPS15)) {
+        if (!(sensor->fps_cap & FPS30)) {
             cfg.config.fps = sensor->def_fps;
         }
         if (bk_camera_dvp_ctlr_new(&handle, &cfg) == AVDK_ERR_OK &&
@@ -439,7 +439,7 @@ bk_err_t usb_camera_init(void)
     bk_dvp_config_t cfg = s_dvp_config;
     const dvp_sensor_config_t *sensor = camera_detect(&cfg);
     camera_end_probe(&cfg);
-    if (sensor == NULL || !(sensor->ppi_cap & PPI_CAP_640X480)) {
+    if (sensor == NULL || !(sensor->ppi_cap & PPI_CAP_1280X720)) {
         BK_LOGI(TAG, "No supported camera detected\r\n");
         return BK_OK;
     }
