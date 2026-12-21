@@ -1,53 +1,25 @@
 # BOX86 Retro-Go
 
-这个工程面向带 480×480 屏幕和 CHSC5xxx 触控的 BK7258 BOX86。GB/GBC、NES、游戏库和平台驱动编入同一个 AP 镜像。
+BOX86 Retro-Go 是面向 **BK7258 BOX86** 硬件平台的 [Retro-Go](https://github.com/ducalex/retro-go) 移植固件，将游戏库（Launcher）、GB/GBC 模拟器、NES 模拟器以及平台底层驱动集成在同一个 AP 镜像中。
 
-## 构建与烧录
+## 文档导航
 
-在仓库根目录更新 SDK 和 Retro-Go 子模块并进入工程。构建沿用模板的 Beken 工具链、Python 依赖和 Ninja，还需要 git、tar、patch 与 sha256sum。
+* **普通用户**：请阅读 [USAGE.md](USAGE.md)（烧录固件、TF 卡目录、触控按键、菜单设置与常见问题）。
+* **开发者 / AI Agent**：请阅读 [DEVELOPMENT.md](DEVELOPMENT.md)（环境搭建、构建烧录、补丁工作流、性能架构与调试诊断）。
 
-```sh
-git submodule update --init --recursive
-cd projects/box86_retro_go
-make bk7258
-make run PORT=/dev/ttyUSB0
-make tty PORT=/dev/ttyUSB0
-```
+## 目标硬件与主要特性
 
-可烧录的文件是 `build/bk7258/box86_retro_go/package/all-app.bin`。Retro-Go 子模块位于 [third_party/retro-go](../../third_party/retro-go)，固定为 `4ced120669750ca7228fd0414211430c1d923166`。Makefile 从子模块的当前提交导出源码到 `build/retro-go-source`，再应用 [patches/bk7258.patch](patches/bk7258.patch)。子模块提交、补丁或 Makefile 变化时会重新生成构建源码，并刷新源码时间戳以触发重新编译。也可运行 `make prepare-retro-go` 单独准备源码。Retro-Go 及其组件的版权和许可证随子模块提供。
+* **显示与触控**：480×480 RGB 屏幕（顶部 `480×340` 为画面可视区，底部 `480×140` 为触控虚拟按键区），配备 CHSC5xxx 多点触控。
+* **存储与音频**：支持 FAT32 格式 TF 卡加载 ROM 与持久化存档/配置；集成 32 kHz 单声道板载扬声器输出。
+* **游戏核心**：内置 **GB / GBC**（gnuboy）与 **NES**（nofrendo），默认使用上游 Retro-Go 主题资源与英文界面，支持游戏内保存/读取即时存档与自定义缩放/滤波设置。
+* **显示流水线**：基于 BK7258 四缓冲零拷贝 RGB 显示框架与硬件 DMA2D（清边/边框、底部按键叠加及双缓冲 SRAM 条带异步搬运），并包含无分支 32-bit SWAR 双像素混合与横向滤波优化。
+* **触控与状态显示**：支持 D-pad / Joystick 两种八方向控件、A/B 与 A/B/X/Y 两种动作键布局（X/Y 支持连发），并提供可选的 `Perf stats` 帧率与 CPU 占用率覆盖显示。
 
-BOX86 平台实现位于 [ap/retro_go_port](ap/retro_go_port)，补丁负责将上游接入这些实现，以及游戏切换、设置与存档等集成改动。默认主题直接使用上游的图片资源和资源表，包含 NES、GB、GBC、收藏和最近游玩页面的 logo、标题图与背景。本工程使用精简的英文界面。自定义主题、ROM 和存档放在 TF 卡。
+## 上游依赖
 
-首次从模板固件迁移时，通过串口刷写完整合包。新布局将 AP 代码区扩展到 1496 KiB，范围为 `0x154000–0x2CA000`。OTA 暂存区迁至 `0x400000–0x780000`，原暂存区中的升级包需重新准备，应用内升级暂不开放。用户配置保留在 `0x3EB000–0x3FA000`，EasyFlash、RF 校准和系统网络数据也保留原地址。烧录只更新合包覆盖的区间。
+* BK7258 SDK：[`sdk/bk_avdk_smp`](../../sdk/bk_avdk_smp)（固定提交 `267759c43045758aef6f9ed270ce5f4244365991`）
+* Retro-Go：[`third_party/retro-go`](../../third_party/retro-go)（固定提交 `4ced120669750ca7228fd0414211430c1d923166`，平台适配通过 [patches/bk7258.patch](patches/bk7258.patch) 维护）
 
-## TF 卡与屏幕按键
+## 许可证
 
-把有权使用的 ROM 复制到 FAT32 TF 卡。建议先使用 ASCII 文件名。
-
-```text
-roms/gb/
-roms/gbc/
-roms/nes/
-retro-go/config/
-retro-go/saves/
-```
-
-用方向控件切换游戏分类或选择条目，A 确认，B 返回。游戏中可同时按方向和动作键。Start 和 Select 位于底部，MENU 打开暂停菜单。入库前可以从 MENU → Launcher options → Refresh TF card 重新挂载和刷新卡。游戏内的暂停菜单可保存、载入和退出游戏。
-
-在游戏库按 MENU，或在游戏中打开 MENU → Options，可分别切换 **Touch direction** 和 **Touch action keys**。默认是十字键（D-pad）和 A/B 两键。也可选虚拟摇杆（Joystick）和 A/B/X/Y 四键。两项即时生效，退出 Options 时会写入 TF 卡的全局配置，换游戏和重启后继续使用。
-
-十字键和摇杆均支持八方向。十字键方向区的四个斜角分别同时按下相邻的两个方向，可滑动切换，并与另一手指按住的动作键组合。
-
-面键按 Xbox 方位排列。A 在下，B 在右，四键模式另有左侧 X 和上方 Y。GB/GBC 和 NES 中，长按 X 连发 B，长按 Y 连发 A。普通 A/B 长按保持该键按下。
-
-## 串口诊断
-
-默认波特率为 115200。在 CP 串口终端使用 `ap_cmd` 转发到 AP。
-
-```text
-ap_cmd retro
-```
-
-运行 `ap_cmd retro` 可查看 TF 卡状态、可用堆和 PSRAM。
-
-当前上板验证覆盖 Retro-Go 冷启动、游戏库默认主题的 logo 和背景显示、屏幕驱动及触控探测、TF 卡挂载和配置读取、32 kHz 扬声器后端初始化。
+本工程遵循仓库整体协议；Retro-Go 及其内嵌组件的版权与许可证随 [third_party/retro-go](../../third_party/retro-go) 子模块提供。
