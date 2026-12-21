@@ -167,21 +167,37 @@ static void camera_send(void)
         }
     }
     uint32_t size = 0;
-    s_usb_packet[0] = UVC_HEADER_SIZE;
-    s_usb_packet[1] = header | s_fid;
+    const uint8_t *src = NULL;
+    uint32_t next_offset = 0;
+    bool finishing = false;
+    uint8_t packet_header = header | s_fid;
     if (s_tx_data != NULL) {
         size = s_tx_length - s_tx_offset;
         if (size > sizeof(s_usb_packet) - UVC_HEADER_SIZE) {
             size = sizeof(s_usb_packet) - UVC_HEADER_SIZE;
         } else {
-            s_usb_packet[1] |= UVC_HEADER_EOF;
+            packet_header |= UVC_HEADER_EOF;
         }
-        memcpy(s_usb_packet + UVC_HEADER_SIZE, s_tx_data + s_tx_offset, size);
+        src = s_tx_data + s_tx_offset;
+        next_offset = s_tx_offset + size;
+        finishing = (next_offset == s_tx_length);
     }
-    if (usbd_ep_start_write(USB_CAMERA_EP, s_usb_packet, size + UVC_HEADER_SIZE) == 0) {
+    /* Keep s_tx_frame checked out while copying outside the lock; DVP callbacks
+     * only touch s_free_frames and s_ready_frame. */
+    spin_unlock_irqrestore(&s_camera_lock, flags);
+
+    s_usb_packet[0] = UVC_HEADER_SIZE;
+    s_usb_packet[1] = packet_header;
+    if (size != 0) {
+        memcpy(s_usb_packet + UVC_HEADER_SIZE, src, size);
+    }
+    int ret = usbd_ep_start_write(USB_CAMERA_EP, s_usb_packet, size + UVC_HEADER_SIZE);
+
+    spin_lock_irqsave(&s_camera_lock, flags);
+    if (ret == 0) {
         s_tx_busy = true;
-        s_tx_offset += size;
-        if (s_tx_data != NULL && s_tx_offset == s_tx_length) {
+        s_tx_offset = next_offset;
+        if (finishing) {
             release_tx_frame();
         }
     }
@@ -315,12 +331,12 @@ void usb_camera_register(void)
 
 static void restore_touch_bus(void)
 {
-    const i2c_config_t cfg = { .baud_rate = I2C_BAUD_RATE_100KHZ, .addr_mode = I2C_ADDR_MODE_7BIT };
+    const i2c_config_t cfg = { .baud_rate = I2C_BAUD_RATE_400KHZ, .addr_mode = I2C_ADDR_MODE_7BIT };
     BK_LOG_ON_ERR(bk_i2c_init(BSP_TP_CHSC5XXX_I2C_ID, &cfg));
 }
 
 static const bk_dvp_config_t s_dvp_config = {
-    .i2c_config = { .id = I2C_ID_1, .scl_pin = 0, .sda_pin = 1, .baud_rate = I2C_BAUD_RATE_100KHZ },
+    .i2c_config = { .id = I2C_ID_1, .scl_pin = 0, .sda_pin = 1, .baud_rate = I2C_BAUD_RATE_400KHZ },
     .reset_pin = GPIO_50,
     .pwdn_pin = 0xff,
     .io_config = {

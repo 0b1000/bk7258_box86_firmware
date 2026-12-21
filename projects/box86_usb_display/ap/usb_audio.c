@@ -20,6 +20,9 @@
 #define SPEAKER_PA_SETTLE_MS 15
 #define AUDIO_FRAME_SAMPLES (USB_AUDIO_RATE / 100)
 #define AUDIO_RING_SAMPLES 4096U
+#define AUDIO_RING_MASK (AUDIO_RING_SAMPLES - 1U)
+#define AUDIO_MIC_RING_SAMPLES 2048U
+#define AUDIO_MIC_RING_MASK (AUDIO_MIC_RING_SAMPLES - 1U)
 #define AUDIO_PREROLL_SAMPLES (3 * AUDIO_FRAME_SAMPLES)
 #define AUDIO_VOLUME_MIN (-64 * 256)
 #define AUDIO_VOLUME_INITIAL (-12 * 256)
@@ -65,7 +68,7 @@ static bool s_mic_active;
 static uint32_t s_mic_generation;
 static uint32_t s_mic_head;
 static uint32_t s_mic_tail;
-static int16_t s_mic_ring[2048];
+static int16_t s_mic_ring[AUDIO_MIC_RING_SAMPLES];
 static int16_t s_mic_packet[USB_MIC_PACKET_SIZE / 2] __attribute__((aligned(4)));
 static bool s_mic_buffered;
 static bool s_mic_busy;
@@ -206,14 +209,17 @@ static void audio_out(uint8_t ep, uint32_t length)
     if (length != 0 && length <= sizeof(s_usb_packet) && length % 4 == 0) {
         uint32_t flags;
         uint32_t samples = length / 4;
+        const int16_t *src = (const int16_t *)s_usb_packet;
         spin_lock_irqsave(&s_lock, flags);
         uint32_t available = s_head - s_tail;
         if (samples <= AUDIO_RING_SAMPLES - available) {
-            for (uint32_t i = 0; i < length; i += 4) {
-                int32_t left = read_sample(s_usb_packet + i);
-                int32_t right = read_sample(s_usb_packet + i + 2);
-                s_ring[s_head++ % AUDIO_RING_SAMPLES] = (left + right) / 2;
+            uint32_t head = s_head;
+            for (uint32_t i = 0; i < samples; ++i) {
+                int32_t left = src[2 * i];
+                int32_t right = src[2 * i + 1];
+                s_ring[(head + i) & AUDIO_RING_MASK] = (int16_t)((left + right) >> 1);
             }
+            s_head = head + samples;
         }
         bool ready = available < AUDIO_PREROLL_SAMPLES && s_head - s_tail >= AUDIO_PREROLL_SAMPLES;
         spin_unlock_irqrestore(&s_lock, flags);
@@ -245,9 +251,16 @@ static void mic_send(void)
         } else if (available < AUDIO_FRAME_SAMPLES / 2) {
             --count;
         }
-        for (unsigned int i = 0; i < count; ++i) {
-            s_mic_packet[i] = s_mic_ring[s_mic_tail++ % ARRAY_SIZE(s_mic_ring)];
+        unsigned int tail = s_mic_tail & AUDIO_MIC_RING_MASK;
+        unsigned int first = AUDIO_MIC_RING_SAMPLES - tail;
+        if (first > count) {
+            first = count;
         }
+        memcpy(s_mic_packet, s_mic_ring + tail, first * sizeof(int16_t));
+        if (first < count) {
+            memcpy(s_mic_packet + first, s_mic_ring, (count - first) * sizeof(int16_t));
+        }
+        s_mic_tail += count;
     } else {
         s_mic_buffered = false;
         memset(s_mic_packet, 0, count * sizeof(int16_t));
@@ -692,9 +705,16 @@ static void mic_worker(beken_thread_arg_t arg)
                 if (count > free) {
                     s_mic_tail += count - free;
                 }
-                for (unsigned int i = 0; i < count; ++i) {
-                    s_mic_ring[s_mic_head++ % ARRAY_SIZE(s_mic_ring)] = frame[i];
+                unsigned int head = s_mic_head & AUDIO_MIC_RING_MASK;
+                unsigned int first = AUDIO_MIC_RING_SAMPLES - head;
+                if (first > count) {
+                    first = count;
                 }
+                memcpy(s_mic_ring + head, frame, first * sizeof(int16_t));
+                if (first < count) {
+                    memcpy(s_mic_ring, frame + first, (count - first) * sizeof(int16_t));
+                }
+                s_mic_head += count;
             }
             spin_unlock_irqrestore(&s_lock, flags);
         }
@@ -748,9 +768,16 @@ static void audio_worker(beken_thread_arg_t arg)
             if (available > AUDIO_PREROLL_SAMPLES + AUDIO_FRAME_SAMPLES) {
                 ++s_tail;
             }
-            for (unsigned int i = 0; i < AUDIO_FRAME_SAMPLES; ++i) {
-                frame[i] = s_ring[s_tail++ % AUDIO_RING_SAMPLES];
+            uint32_t tail = s_tail & AUDIO_RING_MASK;
+            uint32_t first = AUDIO_RING_SAMPLES - tail;
+            if (first > AUDIO_FRAME_SAMPLES) {
+                first = AUDIO_FRAME_SAMPLES;
             }
+            memcpy(frame, s_ring + tail, first * sizeof(int16_t));
+            if (first < AUDIO_FRAME_SAMPLES) {
+                memcpy(frame + first, s_ring, (AUDIO_FRAME_SAMPLES - first) * sizeof(int16_t));
+            }
+            s_tail += AUDIO_FRAME_SAMPLES;
         }
         spin_unlock_irqrestore(&s_lock, flags);
 
@@ -785,15 +812,35 @@ static void audio_worker(beken_thread_arg_t arg)
                 applied_volume = volume;
             }
             int32_t local_gain = mute ? 0 : gain;
-            for (unsigned int i = 0; i < AUDIO_FRAME_SAMPLES; ++i) {
-                uint16_t input = frame[i] < 0 ? -frame[i] : frame[i];
-                if (input > input_peak) {
-                    input_peak = input;
+            if (local_gain == 0) {
+                for (unsigned int i = 0; i < AUDIO_FRAME_SAMPLES; ++i) {
+                    uint16_t input = frame[i] < 0 ? -frame[i] : frame[i];
+                    if (input > input_peak) {
+                        input_peak = input;
+                    }
                 }
-                frame[i] = frame[i] * local_gain / AUDIO_GAIN_ONE;
-                uint16_t output = frame[i] < 0 ? -frame[i] : frame[i];
-                if (output > output_peak) {
-                    output_peak = output;
+                memset(frame, 0, sizeof(frame));
+            } else if (local_gain == AUDIO_GAIN_ONE) {
+                for (unsigned int i = 0; i < AUDIO_FRAME_SAMPLES; ++i) {
+                    uint16_t input = frame[i] < 0 ? -frame[i] : frame[i];
+                    if (input > input_peak) {
+                        input_peak = input;
+                    }
+                }
+                output_peak = input_peak;
+            } else {
+                for (unsigned int i = 0; i < AUDIO_FRAME_SAMPLES; ++i) {
+                    int32_t sample = frame[i];
+                    uint16_t input = sample < 0 ? -sample : sample;
+                    if (input > input_peak) {
+                        input_peak = input;
+                    }
+                    int32_t scaled = (sample * local_gain) >> 15;
+                    frame[i] = (int16_t)scaled;
+                    uint16_t output = scaled < 0 ? -scaled : scaled;
+                    if (output > output_peak) {
+                        output_peak = output;
+                    }
                 }
             }
             bk_err_t count = audio_play_write_data(speaker, (char *)frame, sizeof(frame));

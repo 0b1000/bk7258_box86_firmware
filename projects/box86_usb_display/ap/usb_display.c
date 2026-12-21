@@ -99,6 +99,7 @@ static uint8_t s_rx_chunk[DISPLAY_RX_CHUNK_SIZE] __attribute__((aligned(4)));
 static uint8_t *s_pixels;
 static uint32_t s_pixels_received;
 static bool s_drop_frame;
+static bool s_direct_rx;
 static bool s_configured;
 static uint16_t s_open_iso_endpoints;
 
@@ -199,6 +200,7 @@ static void usb_display_reset_frame(void)
     s_pixels = NULL;
     s_pixels_received = 0;
     s_drop_frame = false;
+    s_direct_rx = false;
 }
 
 static uint16_t usb_display_le16(const uint8_t *p)
@@ -256,7 +258,27 @@ static void usb_display_bulk_out(uint8_t ep, uint32_t nbytes)
         return;
     }
 
-    usb_display_receive_chunk(s_rx_chunk, nbytes, nbytes < sizeof(s_rx_chunk));
+    if (s_direct_rx) {
+        s_pixels_received += nbytes;
+        if (s_pixels != NULL && s_pixels_received == USB_PANEL_FRAME_SIZE) {
+            usb_panel_submit(s_pixels);
+            s_pixels = NULL;
+        }
+        usb_display_reset_frame();
+        usbd_ep_start_read(ep, s_rx_chunk, sizeof(s_rx_chunk));
+        return;
+    }
+
+    bool transfer_end = nbytes < sizeof(s_rx_chunk);
+    usb_display_receive_chunk(s_rx_chunk, nbytes, transfer_end);
+    if (!transfer_end && !s_drop_frame && s_pixels != NULL &&
+        s_pixels_received < USB_PANEL_FRAME_SIZE &&
+        (((uintptr_t)(s_pixels + s_pixels_received)) & 3U) == 0U) {
+        s_direct_rx = true;
+        usbd_ep_start_read(ep, s_pixels + s_pixels_received,
+                           USB_PANEL_FRAME_SIZE - s_pixels_received);
+        return;
+    }
     usbd_ep_start_read(ep, s_rx_chunk, sizeof(s_rx_chunk));
 }
 

@@ -61,6 +61,9 @@ int main(void)
         return ret;
     }
 
+    /* usb_dc_low_level_init votes 120 MHz; keep USB PIO at full clock. */
+    bk_pm_module_vote_cpu_freq(PM_DEV_ID_USB_1, PM_CPU_FRQ_480M);
+
     BK_LOGI(TAG, "Box86 USB display ready\r\n");
     return BK_OK;
 }

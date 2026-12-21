@@ -256,7 +256,7 @@ static void touch_worker(beken_thread_arg_t arg)
         }
         rtos_enable_int(flags);
         usb_audio_poll();
-        rtos_delay_milliseconds(4);
+        rtos_delay_milliseconds((pending || s_busy) ? 4 : 8);
     }
 }
 

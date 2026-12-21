@@ -343,10 +343,21 @@ static const uint16_t accent_surface = RGB565(23, 61, 61);
 static void fill(uint16_t *pixels, unsigned int x, unsigned int y, unsigned int w, unsigned int h,
                  uint16_t color)
 {
+    uint32_t pair = (uint32_t)color | ((uint32_t)color << 16);
     for (unsigned int row = y; row < y + h; ++row) {
         uint16_t *line = pixels + row * USB_PANEL_WIDTH + x;
-        for (unsigned int col = 0; col < w; ++col) {
-            line[col] = color;
+        unsigned int count = w;
+        if (count != 0 && (((uintptr_t)line) & 3U) != 0U) {
+            *line++ = color;
+            --count;
+        }
+        uint32_t *line32 = (uint32_t *)line;
+        unsigned int pairs = count >> 1;
+        while (pairs-- != 0) {
+            *line32++ = pair;
+        }
+        if ((count & 1U) != 0U) {
+            *((uint16_t *)line32) = color;
         }
     }
 }

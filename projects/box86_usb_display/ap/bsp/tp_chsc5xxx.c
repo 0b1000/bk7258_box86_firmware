@@ -312,7 +312,7 @@ static bk_err_t tp_gpio_reset_init(void)
 static bk_err_t tp_i2c_init(void)
 {
 	i2c_config_t i2c_config = {
-		.baud_rate = I2C_BAUD_RATE_100KHZ,
+		.baud_rate = I2C_BAUD_RATE_400KHZ,
 		.addr_mode = I2C_ADDR_MODE_7BIT,
 	};
 
