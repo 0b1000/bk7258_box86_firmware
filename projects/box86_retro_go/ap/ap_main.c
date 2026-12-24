@@ -3,22 +3,17 @@
 #include <task.h>
 #include <common/bk_include.h>
 #include <components/system.h>
-#include <driver/aon_rtc.h>
 #include <driver/pwr_clk.h>
 #include <modules/pm.h>
 #include <os/os.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include "cli.h"
 #include "box86_display.h"
-#include "box86_input.h"
 #include "box86_runtime.h"
 #include "box86_storage.h"
 #include "usb_gamepad.h"
-#include "rg_audio.h"
 #include "rg_display.h"
-#include "rg_system.h"
 #include "media_service.h"
 
 #define RETRO_TASK_STACK_BYTES (12 * 1024)
@@ -52,68 +47,8 @@ static void retro_cli(char *out, int length, int argc, char **argv)
         snprintf(out, length, "OK\r\n");
         return;
     }
-    if (argc >= 2 && strcmp(argv[1], "diag") == 0) {
-        rg_display_counters_t rc = rg_display_get_counters();
-        rg_audio_counters_t ac = rg_audio_get_counters();
-        const rg_display_t *di = rg_display_get_info();
-        const rg_app_t *app = rg_system_get_app();
-        snprintf(out, length,
-                 "fs=%d vp=%dx%d@%d,%d sc=%d flt=%d d=%u blk=%u aud=%u/%u sr=%d\r\n",
-                 (int)box86_input_fullscreen_active(),
-                 di->viewport.width, di->viewport.height, di->viewport.left, di->viewport.top,
-                 (int)rg_display_get_scaling(), (int)rg_display_get_filter(),
-                 (unsigned)rc.totalFrames, (unsigned)(rc.blockTime / 1000),
-                 (unsigned)ac.totalSamples, (unsigned)(ac.busyTime / 1000),
-                 app->sampleRate);
-        return;
-    }
-    if (argc >= 2 && strcmp(argv[1], "d2") == 0) {
-        box86_display_stats_t ds;
-        box86_display_get_stats(&ds);
-        snprintf(out, length,
-                 "sub=%lu fl=%lu ret=%lu rep=%lu inf=%lu dc=%lu df=%lu\r\n",
-                 (unsigned long)ds.submit_count, (unsigned long)ds.flush_count,
-                 (unsigned long)ds.retire_count, (unsigned long)ds.replace_count,
-                 (unsigned long)ds.in_flight,
-                 (unsigned long)ds.dma2d_copy_count, (unsigned long)ds.dma2d_fill_count);
-        return;
-    }
-    if (argc >= 2 && strcmp(argv[1], "clk") == 0) {
-        uint32_t aud_cfg = *(volatile uint32_t *)0x478000c0UL;
-        uint32_t aud_ext = *(volatile uint32_t *)0x47800060UL;
-        uint32_t aud_frac = *(volatile uint32_t *)0x47800064UL;
-        TaskHandle_t t_spk = xTaskGetHandle("spk_data_rd");
-        TaskHandle_t t_disp = xTaskGetHandle("rg_display");
-        TaskHandle_t t_lcd = xTaskGetHandle("retro_lcd");
-        TaskHandle_t t_gp = xTaskGetHandle("usb_gp");
-        TaskHandle_t t_tp = xTaskGetHandle("tp");
-        TaskHandle_t t_rg = xTaskGetHandle("retro-go");
-        snprintf(out, length,
-                 "cfg=%08lx ext=%08lx frac=%08lx ms=%lu rtc=%lu p=s%ld,d%ld,l%ld,g%ld,t%ld,r%ld\r\n",
-                 (unsigned long)aud_cfg, (unsigned long)aud_ext, (unsigned long)aud_frac,
-                 (unsigned long)rtos_get_time(),
-                 (unsigned long)(bk_aon_rtc_get_us() / 1000ULL),
-                 t_spk ? (long)uxTaskPriorityGet(t_spk) : -1L,
-                 t_disp ? (long)uxTaskPriorityGet(t_disp) : -1L,
-                 t_lcd ? (long)uxTaskPriorityGet(t_lcd) : -1L,
-                 t_gp ? (long)uxTaskPriorityGet(t_gp) : -1L,
-                 t_tp ? (long)uxTaskPriorityGet(t_tp) : -1L,
-                 t_rg ? (long)uxTaskPriorityGet(t_rg) : -1L);
-        return;
-    }
-    if (argc >= 3 && strcmp(argv[1], "spkprio") == 0) {
-        TaskHandle_t t_spk = xTaskGetHandle("spk_data_rd");
-        int p = atoi(argv[2]);
-        if (t_spk && p >= 1 && p < configMAX_PRIORITIES) {
-            vTaskPrioritySet(t_spk, (UBaseType_t)p);
-            snprintf(out, length, "spk_prio=%lu\r\n", (unsigned long)uxTaskPriorityGet(t_spk));
-        } else {
-            snprintf(out, length, "ERR\r\n");
-        }
-        return;
-    }
     if (argc != 1) {
-        snprintf(out, length, "Usage: retro [gp|lsusb|rumble|diag]\r\n");
+        snprintf(out, length, "Usage: retro [gp|lsusb|rumble]\r\n");
         return;
     }
 
