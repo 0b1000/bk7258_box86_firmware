@@ -2,6 +2,8 @@
 #include <stdint.h>
 
 #include <common/bk_err.h>
+#include <FreeRTOS.h>
+#include <task.h>
 #include <audio_play.h>
 #include <components/log.h>
 #include <driver/gpio.h>
@@ -12,6 +14,8 @@
 #define PA_GPIO GPIO_5
 #define MAX_DAC_GAIN 0x3f
 #define PCM_CHUNK_SAMPLES 256
+/* Keep audio DMA drain above Retro-Go, display, touch, and USB gamepad tasks. */
+#define SPEAKER_TASK_NATIVE_PRIO (configMAX_PRIORITIES - 1 - 1)
 
 static audio_play_t *s_speaker;
 static int s_volume = 50;
@@ -53,6 +57,10 @@ static bool speaker_init(int device, int sample_rate)
         audio_play_destroy(speaker);
         return false;
     }
+
+    TaskHandle_t spk_task = xTaskGetHandle("spk_data_rd");
+    if (spk_task != NULL)
+        vTaskPrioritySet(spk_task, SPEAKER_TASK_NATIVE_PRIO);
 
     s_speaker = speaker;
     if (!s_muted && s_volume > 0)
