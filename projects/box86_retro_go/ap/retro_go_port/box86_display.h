@@ -38,5 +38,6 @@ void box86_display_set_window(int x, int y, int width, int height);
 void box86_display_write_be(const uint16_t *pixels, size_t count);
 void box86_display_refresh(void);
 void box86_display_invalidate_overlay(void);
+void box86_display_set_fullscreen(bool fullscreen);
 void box86_display_set_backlight(int percent);
 void box86_display_get_stats(box86_display_stats_t *out);

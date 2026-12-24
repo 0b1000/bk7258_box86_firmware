@@ -98,6 +98,14 @@ typedef struct {
 static beken_mutex_t input_lock;
 static input_state_t touch;
 static input_state_t usb_gp;
+static bool gp_connected;
+static bool gp_force_touch;
+static bool auto_hide_touch = true;
+
+static inline bool gp_fullscreen_unlocked(void)
+{
+    return auto_hide_touch && gp_connected && !gp_force_touch;
+}
 
 #define GP_STICK_DEADZONE 12000
 
@@ -156,16 +164,34 @@ bool box86_input_submit_gamepad(const gamepad_state_t *state)
         return false;
     }
 
+    bool connected = state && state->connected && state->proto != GP_PROTO_NONE;
     uint32_t edges = 0;
     uint32_t held = map_gp_state(state, &edges);
 
     rtos_lock_mutex(&input_lock);
+    bool old_fs = gp_fullscreen_unlocked();
+    gp_connected = connected;
+    if (!connected) {
+        gp_force_touch = false;
+    } else if (state->buttons_pressed != 0 || edges != 0) {
+        /* Any gamepad button press returns from temporary touch mode to fullscreen. */
+        gp_force_touch = false;
+    }
+    bool new_fs = gp_fullscreen_unlocked();
+
     usb_gp.pressed |= (held & ~usb_gp.held) | edges;
     usb_gp.held = held;
-    if (held == 0 && (!state || !state->connected || state->proto == GP_PROTO_NONE)) {
+    if (!connected) {
         usb_gp.pressed = 0;
     }
     rtos_unlock_mutex(&input_lock);
+
+    if (old_fs != new_fs) {
+        box86_display_set_fullscreen(new_fs);
+        if (!new_fs) {
+            box86_display_invalidate_overlay();
+        }
+    }
     return true;
 }
 static uint16_t direction_capture;
@@ -327,6 +353,36 @@ void box86_input_set_touch_layout(box86_touch_direction_t direction, box86_touch
     }
 }
 
+void box86_input_set_auto_hide(bool enabled)
+{
+    bool old_fs = false;
+    bool new_fs = false;
+
+    if (input_lock) {
+        rtos_lock_mutex(&input_lock);
+        old_fs = gp_fullscreen_unlocked();
+        auto_hide_touch = enabled;
+        if (enabled) {
+            gp_force_touch = false;
+        }
+        new_fs = gp_fullscreen_unlocked();
+        rtos_unlock_mutex(&input_lock);
+    } else {
+        auto_hide_touch = enabled;
+        if (enabled) {
+            gp_force_touch = false;
+        }
+        return;
+    }
+
+    if (old_fs != new_fs) {
+        box86_display_set_fullscreen(new_fs);
+        if (!new_fs) {
+            box86_display_invalidate_overlay();
+        }
+    }
+}
+
 void box86_input_set_perf_enabled(bool enabled)
 {
     if (input_lock) {
@@ -377,6 +433,8 @@ static void submit_touch(const box86_touch_point_t *points, size_t count)
     rtos_lock_mutex(&input_lock);
     uint32_t previous = touch.held;
     bool old_overlay = overlay;
+    bool old_fs = gp_fullscreen_unlocked();
+    bool new_fs = old_fs;
     int8_t previous_stick_x = stick_x;
     int8_t previous_stick_y = stick_y;
     if (!points) {
@@ -386,6 +444,11 @@ static void submit_touch(const box86_touch_point_t *points, size_t count)
         touch_down = count != 0;
         if (!touch_down) {
             wait_for_release = false;
+        } else if (old_fs) {
+            /* Tap while gamepad fullscreen is active temporarily brings back touch controls. */
+            gp_force_touch = true;
+            new_fs = false;
+            wait_for_release = true;
         }
         if (stick_contact != NO_TOUCH_CONTACT) {
             size_t i = 0;
@@ -448,7 +511,10 @@ static void submit_touch(const box86_touch_point_t *points, size_t count)
     bool changed = held != previous || old_overlay != overlay ||
                    stick_x != previous_stick_x || stick_y != previous_stick_y;
     rtos_unlock_mutex(&input_lock);
-    if (changed) {
+    if (old_fs != new_fs) {
+        box86_display_set_fullscreen(new_fs);
+        box86_display_invalidate_overlay();
+    } else if (changed) {
         box86_display_invalidate_overlay();
     }
 }
@@ -543,9 +609,21 @@ bool box86_input_overlay_visible(void)
     }
 
     rtos_lock_mutex(&input_lock);
-    bool visible = overlay;
+    bool visible = gp_fullscreen_unlocked() ? false : overlay;
     rtos_unlock_mutex(&input_lock);
     return visible;
+}
+
+bool box86_input_fullscreen_active(void)
+{
+    if (!input_lock) {
+        return false;
+    }
+
+    rtos_lock_mutex(&input_lock);
+    bool active = gp_fullscreen_unlocked();
+    rtos_unlock_mutex(&input_lock);
+    return active;
 }
 
 #define RGB565(rgb) ((uint16_t)((((rgb) >> 8) & 0xf800u) | \

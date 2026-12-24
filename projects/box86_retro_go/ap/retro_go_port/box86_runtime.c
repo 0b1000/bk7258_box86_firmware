@@ -91,9 +91,12 @@ void box86_retro_apply_touch_layout(void)
     box86_touch_actions_t actions =
         rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_TOUCH_ACTIONS, BOX86_TOUCH_AB) ==
         BOX86_TOUCH_ABXY ? BOX86_TOUCH_ABXY : BOX86_TOUCH_AB;
+    bool auto_hide =
+        rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_AUTO_HIDE_TOUCH, 1) != 0;
     bool perf_stats =
         rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_PERF_STATS, 0) != 0;
     box86_input_set_touch_layout(direction, actions);
+    box86_input_set_auto_hide(auto_hide);
     box86_input_set_perf_enabled(perf_stats);
 }
 

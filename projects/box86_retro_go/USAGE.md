@@ -42,7 +42,27 @@ bk_loader download -r -i all-app.bin -p /dev/ttyUSB0
 * **动作按键（Xbox 布局）**：A 在下、B 在右；四键模式下额外提供左侧 **X** 与上方 **Y**。
   * 在 GB/GBC 与 NES 中：**长按 X 连发 B**，**长按 Y 连发 A**；普通 A/B 长按保持按下状态。
 
-## 4. 菜单与常用设置
+## 4. USB 手柄操作（可选）
+
+支持即插即用 **USB 手柄（有线 / 2.4G 无线接收器）**（兼容 Xbox 360 / XInput 协议及部分 HID / Switch 手柄），可与屏幕触控按键同时使用；拔出手柄或接收器会自动清空按键状态，不会卡键。
+
+* **自动全屏**：默认检测到手柄接入后自动隐藏底部 `140px` 虚拟按键，将画面扩展为 `480×480`（游戏库原生重绘，游戏内按 `Scaling` 比例显示）。
+  * 全屏时**轻触屏幕**可临时唤回底部虚拟按键（首次轻触不会误触按键）；再按任意手柄按键自动恢复全屏；拔出手柄自动恢复 `480×340`。
+  * 如需在接入期间始终保留虚拟按键，可在 `Options` 中将 **Auto-hide keys** 设为 `Off`。
+
+| 手柄按键 | 对应功能 |
+| --- | --- |
+| 十字键 / 左摇杆 | 方向控制（带死区） |
+| **A** / **B** | 确认 / 返回（游戏内 A / B） |
+| **X** / **Y** | 游戏内连发 **B** / **A** |
+| **LB** / **RB** | 左 / 右肩键（L / R） |
+| **View** / **Menu** | **SELECT** / **START** |
+| **Home** | 打开 Retro-Go 菜单（**MENU**） |
+| **L3** / **R3** | 打开选项（**Option**） |
+
+> 串口调试也可通过 `ap_cmd retro gp`、`ap_cmd retro lsusb`、`ap_cmd retro rumble` 查看手柄状态或测试震动。
+
+## 5. 菜单与常用设置
 
 在游戏库按住 **SELECT** 再点 **MENU**，或在游戏中点击 **MENU → Options**，常用选项如下：
 
@@ -51,6 +71,7 @@ bk_loader download -r -i all-app.bin -p /dev/ttyUSB0
 | **Brightness / Volume / Audio out** | 调整屏幕背光亮度、音量与音频输出 |
 | **Touch direction** | 切换 `D-pad` 与 `Joystick` |
 | **Touch action keys** | 切换 `A/B` 与 `A/B/X/Y` |
+| **Auto-hide keys** | 接入 USB 手柄时是否自动隐藏底部虚拟按键并全屏显示（默认 `On`） |
 | **Perf stats** | 开关底部 `MENU` 与 `SELECT`/`START` 之间的性能统计（`On` / `Off`） |
 | **Scaling** | 仅游戏内显示：`Off` / `Fit` / `Full` / `Zoom` |
 | **Filter** | 仅游戏内显示：`Off` / `Horiz` / `Vert` / `Both` |
@@ -60,9 +81,11 @@ bk_loader download -r -i all-app.bin -p /dev/ttyUSB0
 * **设置持久化**：上述选项修改后即时生效，退出 `Options` 时写入 TF 卡 `retro-go/config/`，切换游戏与重启后会自动重新读取。
 * **游戏存档**：在游戏中点击 **MENU** 可打开暂停菜单进行 `Save`、`Load`、`Reset` 或 `Exit` 回到游戏库。
 
-## 5. 常见问题
+## 6. 常见问题
 
 * **插入 TF 卡但看不到游戏？**  
   确认 TF 卡为 **FAT32** 格式、ROM 位于 `roms/gb/`、`roms/gbc/` 或 `roms/nes/` 目录，并在 Launcher 中执行 **Refresh TF card**。
 * **没有声音？**  
   检查 **MENU → Options** 中的 `Volume` 是否大于 0、`Audio out` 是否为板载扬声器（`Speaker`）。
+* **插上手柄后想继续显示屏幕虚拟按键或 `Perf stats`？**  
+  可先轻触屏幕临时唤回，或在 **MENU → Options** 中将 **Auto-hide keys** 改为 `Off`。

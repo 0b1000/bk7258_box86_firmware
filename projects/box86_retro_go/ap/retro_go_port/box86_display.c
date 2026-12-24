@@ -61,8 +61,14 @@ static uint32_t s_content_seq;
 static uint32_t s_overlay_gen = 1;
 static uint32_t s_overlay_rendered_gen;
 static bool s_idle_overlay_dirty;
+static bool s_fullscreen;
 static bool s_drawing_active;
 static bool s_running;
+
+static inline int active_visible_height(void)
+{
+    return __atomic_load_n(&s_fullscreen, __ATOMIC_ACQUIRE) ? BOX86_LCD_HEIGHT : BOX86_LCD_VISIBLE_HEIGHT;
+}
 static bool s_dma2d_ready;
 static bool s_async_dma2d_active;
 static int64_t s_async_dma2d_t0;
@@ -276,6 +282,10 @@ static void release_unused_frame(int idx)
 static void ensure_overlay_synced(int idx)
 {
     uint32_t ov_gen = __atomic_load_n(&s_overlay_gen, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&s_fullscreen, __ATOMIC_ACQUIRE)) {
+        s_frame_overlay_gen[idx] = ov_gen;
+        return;
+    }
     if (s_frame_overlay_gen[idx] == ov_gen)
         return;
 
@@ -293,6 +303,7 @@ static void ensure_overlay_synced(int idx)
 
 static void clear_margins_on_frame(int idx)
 {
+    int vis_h = active_visible_height();
     int left = s_vp.left;
     int top = s_vp.top;
     int width = s_vp.width;
@@ -310,8 +321,8 @@ static void clear_margins_on_frame(int idx)
     }
     if (left + width > BOX86_LCD_WIDTH)
         width = BOX86_LCD_WIDTH - left;
-    if (top + height > BOX86_LCD_VISIBLE_HEIGHT)
-        height = BOX86_LCD_VISIBLE_HEIGHT - top;
+    if (top + height > vis_h)
+        height = vis_h - top;
 
     uint16_t *dst = (uint16_t *)s_frames[idx]->frame;
     if (s_vp.has_border && s_presented_idx >= 0 && s_presented_idx != idx) {
@@ -327,9 +338,9 @@ static void clear_margins_on_frame(int idx)
             dma2d_copy_rect(src, BOX86_LCD_WIDTH, right_x, top, dst, BOX86_LCD_WIDTH,
                             right_x, top, BOX86_LCD_WIDTH - right_x, height);
         int bottom_y = top + height;
-        if (bottom_y < BOX86_LCD_VISIBLE_HEIGHT)
+        if (bottom_y < vis_h)
             dma2d_copy_rect(src, BOX86_LCD_WIDTH, 0, bottom_y, dst, BOX86_LCD_WIDTH,
-                            0, bottom_y, BOX86_LCD_WIDTH, BOX86_LCD_VISIBLE_HEIGHT - bottom_y);
+                            0, bottom_y, BOX86_LCD_WIDTH, vis_h - bottom_y);
         return;
     }
 
@@ -341,9 +352,9 @@ static void clear_margins_on_frame(int idx)
     if (right_x < BOX86_LCD_WIDTH)
         dma2d_fill_rect(dst, BOX86_LCD_WIDTH, right_x, top, BOX86_LCD_WIDTH - right_x, height, 0);
     int bottom_y = top + height;
-    if (bottom_y < BOX86_LCD_VISIBLE_HEIGHT)
+    if (bottom_y < vis_h)
         dma2d_fill_rect(dst, BOX86_LCD_WIDTH, 0, bottom_y, BOX86_LCD_WIDTH,
-                        BOX86_LCD_VISIBLE_HEIGHT - bottom_y, 0);
+                        vis_h - bottom_y, 0);
 }
 
 static void submit_frame(int idx)
@@ -435,7 +446,7 @@ static void display_worker(beken_thread_arg_t arg)
                                     BOX86_LCD_WIDTH, 0, 0,
                                     (uint16_t *)s_frames[idx]->frame,
                                     BOX86_LCD_WIDTH, 0, 0,
-                                    BOX86_LCD_WIDTH, BOX86_LCD_VISIBLE_HEIGHT);
+                                    BOX86_LCD_WIDTH, active_visible_height());
                     s_frame_content_seq[idx] = ++s_content_seq;
                     ensure_overlay_synced(idx);
                     submit_frame(idx);
@@ -636,7 +647,7 @@ uint16_t *box86_display_begin_frame(bool full_viewport)
                                     BOX86_LCD_WIDTH, 0, 0,
                                     (uint16_t *)s_frames[s_draw_idx]->frame,
                                     BOX86_LCD_WIDTH, 0, 0,
-                                    BOX86_LCD_WIDTH, BOX86_LCD_VISIBLE_HEIGHT);
+                                    BOX86_LCD_WIDTH, active_visible_height());
                     s_frame_content_seq[s_draw_idx] = s_content_seq;
                 }
             } else if ((s_vp_dirty_mask & (1U << (unsigned)s_draw_idx)) != 0U) {
@@ -776,7 +787,7 @@ void box86_display_clear_rect_le(int x, int y, int width, int height, uint16_t c
 
     dma2d_fill_rect((uint16_t *)s_frames[s_draw_idx]->frame, BOX86_LCD_WIDTH,
                     x, y, width, height, color_le);
-    if (y + height > BOX86_INPUT_OVERLAY_Y)
+    if (!__atomic_load_n(&s_fullscreen, __ATOMIC_ACQUIRE) && y + height > BOX86_INPUT_OVERLAY_Y)
         s_frame_overlay_gen[s_draw_idx] = 0;
 }
 
@@ -818,7 +829,7 @@ void box86_display_write_rect_le(int x, int y, int width, int height, int stride
             memcpy(dst_row, src_row, row_bytes);
     }
 
-    if (y + height > BOX86_INPUT_OVERLAY_Y)
+    if (!__atomic_load_n(&s_fullscreen, __ATOMIC_ACQUIRE) && y + height > BOX86_INPUT_OVERLAY_Y)
         s_frame_overlay_gen[s_draw_idx] = 0;
 }
 
@@ -851,7 +862,7 @@ void box86_display_write_be(const uint16_t *pixels, size_t count)
                 if (x >= 0 && x < BOX86_LCD_WIDTH)
                     canvas[(size_t)y * BOX86_LCD_WIDTH + x] = __builtin_bswap16(pixels[i]);
             }
-            if (y >= BOX86_INPUT_OVERLAY_Y)
+            if (!__atomic_load_n(&s_fullscreen, __ATOMIC_ACQUIRE) && y >= BOX86_INPUT_OVERLAY_Y)
                 s_frame_overlay_gen[s_draw_idx] = 0;
         }
 
@@ -876,6 +887,24 @@ void box86_display_refresh(void)
 
 void box86_display_invalidate_overlay(void)
 {
+    __atomic_fetch_add(&s_overlay_gen, 1U, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&s_running, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s_idle_overlay_dirty, true, __ATOMIC_RELEASE);
+        rtos_set_semaphore(&s_wake);
+    }
+}
+
+void box86_display_set_fullscreen(bool fullscreen)
+{
+    bool prev = __atomic_exchange_n(&s_fullscreen, fullscreen, __ATOMIC_ACQ_REL);
+    if (prev == fullscreen)
+        return;
+
+    __atomic_store_n(&s_vp_dirty_mask, (1U << FRAME_COUNT) - 1U, __ATOMIC_RELEASE);
+    for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
+        s_frame_content_seq[i] = 0;
+        s_frame_overlay_gen[i] = 0;
+    }
     __atomic_fetch_add(&s_overlay_gen, 1U, __ATOMIC_RELEASE);
     if (__atomic_load_n(&s_running, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&s_idle_overlay_dirty, true, __ATOMIC_RELEASE);

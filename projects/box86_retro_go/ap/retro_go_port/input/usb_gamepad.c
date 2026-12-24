@@ -566,6 +566,11 @@ out:
     if (s_dev_lock) {
         rtos_unlock_mutex(&s_dev_lock);
     }
+    if (rc == 0) {
+        gamepad_state_t snap;
+        usb_gamepad_get_state(&snap);
+        (void)box86_input_submit_gamepad(&snap);
+    }
     return rc;
 }
 

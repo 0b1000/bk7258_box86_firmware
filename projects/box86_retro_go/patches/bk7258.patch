@@ -33,21 +33,22 @@ index 6c7941b..8b10bff 100644
      {&rg_audio_driver_i2s,    0, "Speaker"},
  #endif
 diff --git a/components/retro-go/rg_display.c b/components/retro-go/rg_display.c
-index d1b6eac..dd34c8b 100644
+index d1b6eac..0d251ff 100644
 --- a/components/retro-go/rg_display.c
 +++ b/components/retro-go/rg_display.c
-@@ -1,6 +1,10 @@
+@@ -1,6 +1,11 @@
  #include "rg_system.h"
  #include "rg_display.h"
  
 +#ifdef RG_TARGET_BOX86
 +#include <os/mem.h>
++#include "box86_input.h"
 +#endif
 +
  #include <stdlib.h>
  #include <string.h>
  
-@@ -14,6 +18,11 @@ static rg_surface_t *border;
+@@ -14,6 +19,11 @@ static rg_surface_t *border;
  static rg_display_t display;
  static int16_t map_viewport_to_source_x[RG_SCREEN_WIDTH + 1];
  static int16_t map_viewport_to_source_y[RG_SCREEN_HEIGHT + 1];
@@ -59,7 +60,7 @@ index d1b6eac..dd34c8b 100644
  static uint32_t screen_line_checksum[RG_SCREEN_HEIGHT + 1];
  
  #define LINE_IS_REPEATED(Y) (map_viewport_to_source_y[(Y)] == map_viewport_to_source_y[(Y) - 1])
-@@ -38,12 +47,19 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length);
+@@ -38,12 +48,19 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length);
  
  #if RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1 /* ILI9341/ST7789 */
  #include "drivers/display/ili9341.h"
@@ -79,7 +80,7 @@ index d1b6eac..dd34c8b 100644
  static int draw_on_screen_display(int region_start, int region_end)
  {
      static unsigned int area_dirty = 0;
-@@ -94,6 +110,116 @@ static inline unsigned blend_pixels(unsigned a, unsigned b)
+@@ -94,6 +111,116 @@ static inline unsigned blend_pixels(unsigned a, unsigned b)
      // return (((a ^ b) & 0b1101111011110110U) >> 1) + (a & b);
  }
  
@@ -196,7 +197,7 @@ index d1b6eac..dd34c8b 100644
  static inline void write_update(const rg_surface_t *update)
  {
      const int64_t time_start = rg_system_timer();
-@@ -127,6 +253,104 @@ static inline void write_update(const rg_surface_t *update)
+@@ -127,6 +254,104 @@ static inline void write_update(const rg_surface_t *update)
      const void *data = update->data + update->offset + (crop_top * stride) + (crop_left * RG_PIXEL_GET_SIZE(format));
      const uint16_t *palette = update->palette;
  
@@ -301,7 +302,7 @@ index d1b6eac..dd34c8b 100644
      const bool partial_update = RG_SCREEN_PARTIAL_UPDATES;
  
      int lines_per_buffer = LCD_BUFFER_LENGTH / draw_width;
-@@ -258,6 +482,7 @@ static inline void write_update(const rg_surface_t *update)
+@@ -258,6 +483,7 @@ static inline void write_update(const rg_surface_t *update)
      else
          counters.partFrames++;
      counters.busyTime += rg_system_timer() - time_start;
@@ -309,7 +310,7 @@ index d1b6eac..dd34c8b 100644
  }
  
  static void update_viewport_scaling(void)
-@@ -312,6 +537,25 @@ static void update_viewport_scaling(void)
+@@ -312,6 +538,25 @@ static void update_viewport_scaling(void)
          map_viewport_to_source_x[x] = FLOAT_TO_INT(x * display.viewport.step_x);
      for (int y = 0; y < screen_height; ++y)
          map_viewport_to_source_y[y] = FLOAT_TO_INT(y * display.viewport.step_y);
@@ -335,11 +336,34 @@ index d1b6eac..dd34c8b 100644
  
      RG_LOGI("%dx%d@%.3f => %dx%d@%.3f left:%d top:%d step_x:%.2f step_y:%.2f", src_width, src_height,
              (float)src_width / src_height, new_width, new_height, (float)new_width / new_height,
-@@ -352,9 +596,18 @@ static void display_task(void *arg)
+@@ -341,6 +586,21 @@ static bool load_border_file(const char *filename)
+     return false;
+ }
+ 
++#ifdef RG_TARGET_BOX86
++static bool sync_box86_screen_geometry(void)
++{
++    int want_bottom = box86_input_fullscreen_active() ? 0 : (RG_SCREEN_HEIGHT - BOX86_LCD_VISIBLE_HEIGHT);
++    if (display.screen.margins.bottom != want_bottom)
++    {
++        display.screen.margins.bottom = want_bottom;
++        display.screen.height = display.screen.real_height - (display.screen.margins.top + display.screen.margins.bottom);
++        display.changed = true;
++        return true;
++    }
++    return false;
++}
++#endif
++
+ IRAM_ATTR
+ static void display_task(void *arg)
+ {
+@@ -352,9 +612,19 @@ static void display_task(void *arg)
          if (msg.type == RG_TASK_MSG_STOP)
              break;
  
 +#ifdef RG_TARGET_BOX86
++        sync_box86_screen_geometry();
 +        box86_display_begin_frame(true);
 +#else
 +        lcd_begin();
@@ -354,7 +378,7 @@ index d1b6eac..dd34c8b 100644
              // Clear the screen if the viewport doesn't cover the entire screen because garbage could remain on the sides
              if (display.viewport.width < display.screen.width || display.viewport.height < display.screen.height)
              {
-@@ -371,6 +624,7 @@ static void display_task(void *arg)
+@@ -371,6 +641,7 @@ static void display_task(void *arg)
          rg_task_receive(&msg);
  
          lcd_sync();
@@ -362,7 +386,17 @@ index d1b6eac..dd34c8b 100644
      }
  }
  
-@@ -511,8 +765,13 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
+@@ -400,6 +671,9 @@ int rg_display_get_width(void)
+ 
+ int rg_display_get_height(void)
+ {
++#ifdef RG_TARGET_BOX86
++    sync_box86_screen_geometry();
++#endif
+     // return display.screen.real_height - (display.screen.margins.top + display.screen.margins.bottom);
+     return display.screen.height;
+ }
+@@ -511,8 +785,13 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
  
  bool rg_display_sync(bool block)
  {
@@ -376,7 +410,7 @@ index d1b6eac..dd34c8b 100644
      return !rg_task_messages_waiting(display_task_queue);
  }
  
-@@ -528,7 +787,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+@@ -528,7 +807,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
      height = RG_MIN(height, display.screen.height - top);
  
      // This can happen when left or top is out of bound
@@ -385,7 +419,7 @@ index d1b6eac..dd34c8b 100644
          return;
  
      // This will work for now because we rarely draw from different threads (so all we need is ensure
-@@ -537,11 +796,24 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+@@ -537,11 +816,24 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
      if (!(flags & RG_DISPLAY_WRITE_NOSYNC))
          rg_display_sync(true);
  
@@ -410,7 +444,7 @@ index d1b6eac..dd34c8b 100644
      lcd_set_window(left + display.screen.margins.left, top + display.screen.margins.top, width, height);
  
      for (size_t y = 0; y < height;)
-@@ -570,14 +842,27 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
+@@ -570,14 +862,27 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
      }
  
      lcd_sync();
@@ -438,7 +472,7 @@ index d1b6eac..dd34c8b 100644
          lcd_set_window(left + display.screen.margins.left, top + display.screen.margins.top, width, height);
          while (pixels_remaining > 0)
          {
-@@ -588,12 +873,22 @@ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t co
+@@ -588,12 +893,22 @@ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t co
              lcd_send_buffer(buffer, pixels);
              pixels_remaining -= pixels;
          }
@@ -461,7 +495,7 @@ index d1b6eac..dd34c8b 100644
      // FIXME: Do not ignore left/top...
      int left_offset = -display.screen.margins.left;
      int top_offset = -display.screen.margins.top;
-@@ -607,23 +902,39 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
+@@ -607,23 +922,39 @@ void rg_display_clear_except(int left, int top, int width, int height, uint16_t
  
  void rg_display_clear(uint16_t color_le)
  {
@@ -504,7 +538,7 @@ index d1b6eac..dd34c8b 100644
      config = (rg_display_config_t){
          .backlight = rg_settings_get_number(NS_GLOBAL, SETTING_BACKLIGHT, 80),
          .scaling = rg_settings_get_number(NS_APP, SETTING_SCALING, RG_DISPLAY_SCALING_FIT),
-@@ -632,6 +943,24 @@ void rg_display_init(void)
+@@ -632,6 +963,24 @@ void rg_display_init(void)
          .border_file = rg_settings_get_string(NS_APP, SETTING_BORDER, NULL),
          .custom_zoom = rg_settings_get_number(NS_APP, SETTING_CUSTOM_ZOOM, 1.0),
      };
@@ -529,6 +563,16 @@ index d1b6eac..dd34c8b 100644
      display = (rg_display_t){
          .screen.real_width = RG_SCREEN_WIDTH,
          .screen.real_height = RG_SCREEN_HEIGHT,
+@@ -642,6 +991,9 @@ void rg_display_init(void)
+     };
+     display.screen.width -= display.screen.margins.left + display.screen.margins.right;
+     display.screen.height -= display.screen.margins.top + display.screen.margins.bottom;
++#ifdef RG_TARGET_BOX86
++    sync_box86_screen_geometry();
++#endif
+     lcd_init();
+     rg_display_clear(C_BLACK);
+     rg_task_delay(80); // Wait for the screen be cleared before turning on the backlight (40ms doesn't seem to be enough...)
 diff --git a/components/retro-go/rg_display.h b/components/retro-go/rg_display.h
 index b17a2f7..a1743ba 100644
 --- a/components/retro-go/rg_display.h
@@ -542,7 +586,7 @@ index b17a2f7..a1743ba 100644
  void rg_display_clear_rect(int left, int top, int width, int height, uint16_t color_le);
  void rg_display_clear_except(int left, int top, int width, int height, uint16_t color_le);
 diff --git a/components/retro-go/rg_gui.c b/components/retro-go/rg_gui.c
-index 1dec0e1..8662e3e 100644
+index 1dec0e1..bbf46f3 100644
 --- a/components/retro-go/rg_gui.c
 +++ b/components/retro-go/rg_gui.c
 @@ -1,4 +1,9 @@
@@ -603,7 +647,26 @@ index 1dec0e1..8662e3e 100644
  static int get_horizontal_position(int x_pos, int width)
  {
      int type = (x_pos & 0xFF0000) | 0x8000;
-@@ -506,6 +544,31 @@ void rg_gui_draw_rect(int x_pos, int y_pos, int width, int height, int border_si
+@@ -248,6 +286,18 @@ bool rg_gui_set_font(int index)
+ void rg_gui_set_surface(rg_surface_t *surface)
+ {
+     gui.screen_buffer = surface ? surface->data : NULL;
++#ifdef RG_TARGET_BOX86
++    if (surface)
++    {
++        gui.screen_width = surface->width;
++        gui.screen_height = surface->height;
++    }
++    else
++    {
++        gui.screen_width = rg_display_get_width();
++        gui.screen_height = rg_display_get_height();
++    }
++#endif
+ }
+ 
+ rg_margins_t rg_gui_get_safe_area(void)
+@@ -506,6 +556,31 @@ void rg_gui_draw_rect(int x_pos, int y_pos, int width, int height, int border_si
      x_pos = get_horizontal_position(x_pos, width);
      y_pos = get_vertical_position(y_pos, height);
  
@@ -635,7 +698,7 @@ index 1dec0e1..8662e3e 100644
      if (border_size > 0)
      {
          uint16_t *draw_buffer = get_draw_buffer(border_size, RG_MAX(width, height), border_color);
-@@ -655,10 +718,16 @@ void rg_gui_draw_status_bars(void)
+@@ -655,10 +730,16 @@ void rg_gui_draw_status_bars(void)
          snprintf(footer, max_len, "Retro-Go %s", app->version);
  
      // FIXME: Respect gui.margins (draw black background full screen_width, but pad the text if needed)
@@ -652,7 +715,7 @@ index 1dec0e1..8662e3e 100644
  }
  
  static size_t get_dialog_items_count(const rg_gui_option_t *options)
-@@ -735,6 +804,10 @@ rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options,
+@@ -735,6 +816,10 @@ rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options,
      int x = box_x + box_padding;
      int y = box_y + box_padding;
  
@@ -663,7 +726,7 @@ index 1dec0e1..8662e3e 100644
      if (title)
      {
          int width = inner_width + row_padding_x * 2;
-@@ -841,6 +914,10 @@ rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options,
+@@ -841,6 +926,10 @@ rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options,
          rg_gui_draw_rect(x + 2, y - 0, 2, 2, 0, 0, gui.style.scrollbar);
      }
  
@@ -674,20 +737,21 @@ index 1dec0e1..8662e3e 100644
      return (rg_rect_t){box_x, box_y, box_width, box_height};
  }
  
-@@ -863,6 +940,12 @@ rg_rect_t rg_gui_draw_message(const char *format, ...) // const rg_rect_t *rect,
+@@ -863,6 +952,13 @@ rg_rect_t rg_gui_draw_message(const char *format, ...) // const rg_rect_t *rect,
  
  intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, int selected_index)
  {
 +#ifdef RG_TARGET_BOX86
 +    bool playing = !rg_system_get_app()->isLauncher;
-+    bool restore_hidden_keys = playing && !box86_input_overlay_visible();
++    bool restore_hidden_keys = playing && !box86_input_overlay_visible() && !box86_input_fullscreen_active();
 +    if (restore_hidden_keys)
 +        box86_input_set_overlay_visible(true);
++    gui_update_geometry();
 +#endif
      rg_gui_option_t *options = (rg_gui_option_t *)options_const;
      size_t options_count = get_dialog_items_count(options_const);
  
-@@ -908,8 +991,14 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
+@@ -908,8 +1004,14 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
      int sel = RG_MIN(RG_MAX(0, selected_index), options_count - 1);
      int sel_old = -1;
  
@@ -702,7 +766,7 @@ index 1dec0e1..8662e3e 100644
      rg_input_wait_for_key(RG_KEY_ALL, false, 1000);
      rg_task_delay(80);
  
-@@ -988,17 +1077,25 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
+@@ -988,17 +1090,25 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
                      options[i].update_cb(&options[i], RG_DIALOG_UPDATE);
              }
              if (event == RG_DIALOG_REDRAW)
@@ -734,7 +798,7 @@ index 1dec0e1..8662e3e 100644
          }
  
          rg_task_delay(20);
-@@ -1009,6 +1106,10 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
+@@ -1009,6 +1119,10 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const,
      rg_display_force_redraw();
      // free(shadow_options);
      free(shadow_text_buffer);
@@ -745,7 +809,7 @@ index 1dec0e1..8662e3e 100644
  
      if (event == RG_DIALOG_CANCEL || sel < 0)
          return RG_DIALOG_CANCELLED;
-@@ -2012,6 +2113,41 @@ static rg_gui_event_t app_options_cb(rg_gui_option_t *option, rg_gui_event_t eve
+@@ -2012,6 +2126,58 @@ static rg_gui_event_t app_options_cb(rg_gui_option_t *option, rg_gui_event_t eve
      return RG_DIALOG_VOID;
  }
  
@@ -768,6 +832,23 @@ index 1dec0e1..8662e3e 100644
 +    return RG_DIALOG_VOID;
 +}
 +
++static rg_gui_event_t auto_hide_touch_cb(rg_gui_option_t *option, rg_gui_event_t event)
++{
++    bool enabled = rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_AUTO_HIDE_TOUCH, 1) != 0;
++
++    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
++    {
++        enabled = !enabled;
++        rg_settings_set_number(NS_GLOBAL, BOX86_SETTING_AUTO_HIDE_TOUCH, enabled ? 1 : 0);
++        box86_retro_apply_touch_layout();
++        rg_display_sync(true);
++        gui_update_geometry();
++    }
++
++    strcpy(option->value, enabled ? "On" : "Off");
++    return RG_DIALOG_VOID;
++}
++
 +static rg_gui_event_t perf_stats_cb(rg_gui_option_t *option, rg_gui_event_t event)
 +{
 +    bool enabled = rg_settings_get_number(NS_GLOBAL, BOX86_SETTING_PERF_STATS, 0) != 0;
@@ -787,13 +868,14 @@ index 1dec0e1..8662e3e 100644
  void rg_gui_options_menu(void)
  {
      rg_gui_option_t options[20] = {
-@@ -2020,6 +2156,11 @@ void rg_gui_options_menu(void)
+@@ -2020,6 +2186,12 @@ void rg_gui_options_menu(void)
          #endif
          {0, _("Volume"),        "-", RG_DIALOG_FLAG_NORMAL, &volume_update_cb},
          {0, _("Audio out"),     "-", RG_DIALOG_FLAG_NORMAL, &audio_update_cb},
 +#ifdef RG_TARGET_BOX86
 +        {0, "Touch direction",   "-", RG_DIALOG_FLAG_NORMAL, &touch_layout_cb},
 +        {1, "Touch action keys", "-", RG_DIALOG_FLAG_NORMAL, &touch_layout_cb},
++        {0, "Auto-hide keys",    "-", RG_DIALOG_FLAG_NORMAL, &auto_hide_touch_cb},
 +        {0, "Perf stats",        "-", RG_DIALOG_FLAG_NORMAL, &perf_stats_cb},
 +#endif
          RG_DIALOG_END,
@@ -1570,8 +1652,42 @@ index 6af4768..2bfa30a 100644
      if (!rg_system_get_app()->lowMemoryMode)
          crc_cache_init();
  }
+diff --git a/launcher/main/gui.c b/launcher/main/gui.c
+index e98606e..1a4e519 100644
+--- a/launcher/main/gui.c
++++ b/launcher/main/gui.c
+@@ -373,6 +373,29 @@ void gui_scroll_list(tab_t *tab, scroll_whence_t mode, int arg)
+ void gui_redraw(void)
+ {
+     rg_display_sync(true);
++#ifdef RG_TARGET_BOX86
++    int target_w = rg_display_get_width();
++    int target_h = rg_display_get_height();
++    if (gui.width != target_w || gui.height != target_h)
++    {
++        rg_surface_t *new_surface = rg_surface_create(target_w, target_h, RG_PIXEL_565_LE, MEM_SLOW);
++        if (new_surface)
++        {
++            rg_surface_free(gui.surface);
++            gui.surface = new_surface;
++            gui.width = target_w;
++            gui.height = target_h;
++            for (size_t i = 0; i < gui.tabs_count; ++i)
++            {
++                if (gui.tabs[i]->background)
++                {
++                    rg_surface_free(gui.tabs[i]->background);
++                    gui.tabs[i]->background = NULL;
++                }
++            }
++        }
++    }
++#endif
+     rg_gui_set_surface(gui.surface);
+ 
+     tab_t *tab = gui_get_current_tab();
 diff --git a/launcher/main/main.c b/launcher/main/main.c
-index c857b85..e72f798 100644
+index c857b85..c7d68f6 100644
 --- a/launcher/main/main.c
 +++ b/launcher/main/main.c
 @@ -15,6 +15,10 @@
@@ -1585,7 +1701,17 @@ index c857b85..e72f798 100644
  
  static rg_app_t *app;
  
-@@ -346,6 +350,14 @@ static void retro_loop(void)
+@@ -340,12 +344,24 @@ static void retro_loop(void)
+             }
+         }
+ 
++#ifdef RG_TARGET_BOX86
++        if (rg_display_get_height() != gui.height)
++            redraw_pending = true;
++#endif
+         if (redraw_pending)
+         {
+             redraw_pending = false;
              gui_redraw();
          }
  
@@ -1600,7 +1726,7 @@ index c857b85..e72f798 100644
          rg_system_tick(rg_system_timer() - start_time);
  
          if ((gui.joystick|joystick) & RG_KEY_ANY)
-@@ -412,9 +424,36 @@ void event_handler(int event, void *arg)
+@@ -412,9 +428,36 @@ void event_handler(int event, void *arg)
          gui_redraw();
  }
  
@@ -1637,7 +1763,7 @@ index c857b85..e72f798 100644
          {0, _("Color theme"),  "-", RG_DIALOG_FLAG_NORMAL, &color_theme_cb},
          {0, _("Preview"),      "-", RG_DIALOG_FLAG_NORMAL, &show_preview_cb},
          {0, _("Scroll mode"),  "-", RG_DIALOG_FLAG_NORMAL, &scroll_mode_cb},
-@@ -438,7 +477,11 @@ static void about_handler(rg_gui_option_t *dest)
+@@ -438,7 +481,11 @@ static void about_handler(rg_gui_option_t *dest)
      *dest++ = (rg_gui_option_t)RG_DIALOG_END;
  }
  
