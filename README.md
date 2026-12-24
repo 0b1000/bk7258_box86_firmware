@@ -1,6 +1,6 @@
 # BK7258 BOX86 Firmware
 
-面向 **BK7258 SMP BOX86**（480×480 RGB LCD、CHSC5xxx 电容触控、16 MiB PSRAM）的独立固件聚合仓库。上游 [`bekencorp/bk_avdk_smp`](https://github.com/bekencorp/bk_avdk_smp) 与 [`ducalex/retro-go`](https://github.com/ducalex/retro-go) 均以只读 Git 子模块形式引用，不直接修改上游源码。
+面向 [**BK7258 BOX86**](https://oshwhub.com/0x00ff/project_nokbxhvy)（480×480 RGB LCD、CHSC5xxx 电容触控、16 MiB PSRAM）的独立固件聚合仓库。上游 [`bekencorp/bk_avdk_smp`](https://github.com/bekencorp/bk_avdk_smp) 与 [`ducalex/retro-go`](https://github.com/ducalex/retro-go) 均以只读 Git 子模块形式引用，不直接修改上游源码。
 
 ## 文档导航
 
