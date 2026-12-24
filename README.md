@@ -13,6 +13,7 @@
 | --- | --- |
 | [projects/box86_retro_go](projects/box86_retro_go/README.md) | Retro-Go 移植固件（GB/GBC、NES、Launcher、触控虚拟按键与零拷贝 DMA2D 显示） |
 | [projects/box86_usb_display](projects/box86_usb_display/README.md) | USB 复合副屏固件（显示、5 点触控、扬声器、麦克风、摄像头与隐私模式） |
+| [projects/box86_usb_host_probe](projects/box86_usb_host_probe/README.md) | USB Host 探测工具（Probe / MSC U 盘 / XInput & HID 手柄测试与 Rumble 震动） |
 | [projects/box86_bilibili_tv](projects/box86_bilibili_tv/README.md) | Bilibili 播放器固件（在线浏览/搜索、PC 转码播放、本地 MP4/MOV 与 USB 共享存储） |
 | [projects/box86_template](projects/box86_template/README.md) | 干净可复制的新工程启动模板（LVGL v8 + 预配板级 BSP 与常用外设） |
 | [projects/box86_factory_test](projects/box86_factory_test/README.md) | 86-Box 工厂测试固件与板级验证 BSP |

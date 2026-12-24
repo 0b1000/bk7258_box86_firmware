@@ -539,6 +539,6 @@ int main(void)
         LOGE("create usbh_mon thread failed\r\n");
     }
 
-    LOGI("box86_usb_host_test started\r\n");
+    LOGI("box86_usb_host_probe started\r\n");
     return 0;
 }
