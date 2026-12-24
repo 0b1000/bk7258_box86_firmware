@@ -7,10 +7,12 @@
 #include <modules/pm.h>
 #include <os/os.h>
 #include <stdio.h>
+#include <string.h>
 #include "cli.h"
 #include "box86_display.h"
 #include "box86_runtime.h"
 #include "box86_storage.h"
+#include "usb_gamepad.h"
 #include "rg_display.h"
 #include "media_service.h"
 
@@ -22,9 +24,31 @@ static StaticTask_t retro_task_tcb;
 static beken_thread_t retro_thread;
 static void retro_cli(char *out, int length, int argc, char **argv)
 {
-    (void)argv;
+    if (argc >= 2 && strcmp(argv[1], "gp") == 0) {
+        gamepad_state_t gp;
+        usb_gamepad_get_state(&gp);
+        snprintf(out, length,
+                 "gp=%d proto=%d vid=%04x pid=%04x pkt=%lu btn=0x%05lx stick=(%d,%d) trig=(%u,%u)\r\n",
+                 (int)gp.connected, (int)gp.proto,
+                 (unsigned)gp.vid, (unsigned)gp.pid,
+                 (unsigned long)gp.pkt_count,
+                 (unsigned long)gp.buttons_pressed,
+                 (int)gp.lx, (int)gp.ly,
+                 (unsigned)gp.lt, (unsigned)gp.rt);
+        return;
+    }
+    if (argc >= 2 && strcmp(argv[1], "lsusb") == 0) {
+        usb_gamepad_dump_tree();
+        snprintf(out, length, "OK\r\n");
+        return;
+    }
+    if (argc >= 2 && strcmp(argv[1], "rumble") == 0) {
+        usb_gamepad_request_rumble(180, 180, 250);
+        snprintf(out, length, "OK\r\n");
+        return;
+    }
     if (argc != 1) {
-        snprintf(out, length, "Usage: retro\r\n");
+        snprintf(out, length, "Usage: retro [gp|lsusb|rumble]\r\n");
         return;
     }
 
@@ -45,7 +69,7 @@ static void retro_cli(char *out, int length, int argc, char **argv)
 }
 
 static const struct cli_command commands[] = {
-    {"retro", "Show TF and memory status", retro_cli},
+    {"retro", "Show status or USB gamepad info [gp|lsusb|rumble]", retro_cli},
 };
 
 static void retro_main(beken_thread_arg_t arg)
@@ -63,6 +87,9 @@ int main(void)
     bk_pm_module_vote_psram_ctrl(PM_POWER_PSRAM_MODULE_NAME_APP,
                                  PM_POWER_MODULE_STATE_ON);
     bk_pm_module_vote_cpu_freq(PM_DEV_ID_CPU1, PM_CPU_FRQ_480M);
+
+    if (usb_gamepad_start() != 0)
+        BK_LOGE("retro-go", "Could not start USB gamepad task\r\n");
 
     retro_thread = (beken_thread_t)xTaskCreateStaticPinnedToCore(
         (TaskFunction_t)retro_main, "retro-go",

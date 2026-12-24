@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "usb_gamepad.h"
 
 #define BOX86_INPUT_WIDTH 480
 #define BOX86_INPUT_HEIGHT 480
@@ -19,6 +20,7 @@ typedef enum {
 
 int box86_input_init(void);
 uint32_t box86_input_read(void);
+bool box86_input_submit_gamepad(const gamepad_state_t *state);
 void box86_input_set_game_mode(bool playing);
 void box86_input_set_touch_layout(box86_touch_direction_t direction, box86_touch_actions_t actions);
 void box86_input_set_perf_enabled(bool enabled);

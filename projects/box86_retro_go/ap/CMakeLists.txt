@@ -16,6 +16,7 @@ set(srcs
     retro_go_port/box86_audio.c
     retro_go_port/box86_storage.c
     retro_go_port/input/box86_input.c
+    retro_go_port/input/usb_gamepad.c
 )
 
 foreach(file rg_audio rg_display rg_gui rg_input rg_i2c rg_localization rg_network rg_settings rg_storage rg_surface rg_system rg_utils)
@@ -45,7 +46,7 @@ list(APPEND srcs ${font_sources})
 
 armino_component_register(SRCS "${srcs}" INCLUDE_DIRS "${incs}"
     PRIV_REQUIRES bk_display media_service multimedia audio_play fatfs
-                  bk_cli os_source bk_rtos)
+                  bk_cli os_source bk_rtos bk_usb)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE RG_TARGET_BOX86
     RG_PROJECT_APP="launcher" RG_PROJECT_VER="4ced120"

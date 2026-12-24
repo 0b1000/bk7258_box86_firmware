@@ -97,6 +97,77 @@ typedef struct {
 
 static beken_mutex_t input_lock;
 static input_state_t touch;
+static input_state_t usb_gp;
+
+#define GP_STICK_DEADZONE 12000
+
+static uint32_t map_gp_buttons(uint32_t btns)
+{
+    uint32_t keys = 0;
+    if (btns & (1u << GP_BTN_UP))    keys |= RG_KEY_UP;
+    if (btns & (1u << GP_BTN_DOWN))  keys |= RG_KEY_DOWN;
+    if (btns & (1u << GP_BTN_LEFT))  keys |= RG_KEY_LEFT;
+    if (btns & (1u << GP_BTN_RIGHT)) keys |= RG_KEY_RIGHT;
+    if (btns & (1u << GP_BTN_A))     keys |= RG_KEY_A;
+    if (btns & (1u << GP_BTN_B))     keys |= RG_KEY_B;
+    if (btns & (1u << GP_BTN_X))     keys |= RG_KEY_X;
+    if (btns & (1u << GP_BTN_Y))     keys |= RG_KEY_Y;
+    if (btns & (1u << GP_BTN_LB))    keys |= RG_KEY_L;
+    if (btns & (1u << GP_BTN_RB))    keys |= RG_KEY_R;
+    if (btns & (1u << GP_BTN_VIEW))  keys |= RG_KEY_SELECT;
+    if (btns & (1u << GP_BTN_MENU))  keys |= RG_KEY_START;
+    if (btns & (1u << GP_BTN_HOME))  keys |= RG_KEY_MENU;
+    if (btns & ((1u << GP_BTN_L3) | (1u << GP_BTN_R3))) keys |= RG_KEY_OPTION;
+    return keys;
+}
+
+static uint32_t map_gp_state(const gamepad_state_t *state, uint32_t *edge_out)
+{
+    if (!state || !state->connected || state->proto == GP_PROTO_NONE) {
+        if (edge_out) {
+            *edge_out = 0;
+        }
+        return 0;
+    }
+
+    uint32_t keys = map_gp_buttons(state->buttons_pressed);
+    if (state->lx <= -GP_STICK_DEADZONE) keys |= RG_KEY_LEFT;
+    if (state->lx >= GP_STICK_DEADZONE)  keys |= RG_KEY_RIGHT;
+    if (state->ly <= -GP_STICK_DEADZONE) keys |= RG_KEY_UP;
+    if (state->ly >= GP_STICK_DEADZONE)  keys |= RG_KEY_DOWN;
+
+    if ((keys & VERTICAL_KEYS) == VERTICAL_KEYS) {
+        keys &= ~VERTICAL_KEYS;
+    }
+    if ((keys & HORIZONTAL_KEYS) == HORIZONTAL_KEYS) {
+        keys &= ~HORIZONTAL_KEYS;
+    }
+
+    if (edge_out) {
+        uint32_t edges = map_gp_buttons(state->buttons_edge);
+        *edge_out = edges;
+    }
+    return keys;
+}
+
+bool box86_input_submit_gamepad(const gamepad_state_t *state)
+{
+    if (!input_lock) {
+        return false;
+    }
+
+    uint32_t edges = 0;
+    uint32_t held = map_gp_state(state, &edges);
+
+    rtos_lock_mutex(&input_lock);
+    usb_gp.pressed |= (held & ~usb_gp.held) | edges;
+    usb_gp.held = held;
+    if (held == 0 && (!state || !state->connected || state->proto == GP_PROTO_NONE)) {
+        usb_gp.pressed = 0;
+    }
+    rtos_unlock_mutex(&input_lock);
+    return true;
+}
 static uint16_t direction_capture;
 static uint8_t last_direction[BOX86_TOUCH_TRACK_IDS];
 static uint8_t dpad_contact = NO_TOUCH_CONTACT;
@@ -404,9 +475,10 @@ uint32_t box86_input_read(void)
 
     rtos_lock_mutex(&input_lock);
     /* Menus need a one-shot action. Other buttons remain down while held. */
-    uint32_t held = touch.held & ~(RG_KEY_MENU | RG_KEY_OPTION);
-    uint32_t pressed = touch.pressed;
+    uint32_t held = (touch.held | usb_gp.held) & ~(RG_KEY_MENU | RG_KEY_OPTION);
+    uint32_t pressed = touch.pressed | usb_gp.pressed;
     touch.pressed = 0;
+    usb_gp.pressed = 0;
     rtos_unlock_mutex(&input_lock);
 
     if (held & VERTICAL_KEYS) {
