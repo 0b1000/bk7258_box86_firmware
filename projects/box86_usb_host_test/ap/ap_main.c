@@ -488,6 +488,11 @@ static void app_cli_cmd(char *pcWriteBuffer, int xWriteBufferLen, int argc, char
         snprintf(pcWriteBuffer, xWriteBufferLen, "%s", CLI_CMD_RSP_SUCCEED);
         return;
     }
+    if (argc >= 2 && strcmp(argv[1], "msos") == 0) {
+        usb_gamepad_probe_msos();
+        snprintf(pcWriteBuffer, xWriteBufferLen, "%s", CLI_CMD_RSP_SUCCEED);
+        return;
+    }
     if (argc >= 3 && strcmp(argv[1], "bl") == 0) {
         long pct = strtol(argv[2], NULL, 10);
         if (pct < 0) pct = 0;

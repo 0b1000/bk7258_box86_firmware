@@ -106,6 +106,164 @@ static int gp_send_out(gp_dev_t *dev, const uint8_t *data, uint8_t len)
     return ret;
 }
 
+static uint8_t s_ctrl_buf[256] __attribute__((aligned(32)));
+
+static void gp_dump_hex(const char *prefix, const uint8_t *buf, int len)
+{
+    if (len <= 0) {
+        return;
+    }
+    for (int off = 0; off < len; off += 16) {
+        char line[64];
+        size_t pos = 0;
+        for (int k = 0; k < 16 && (off + k) < len; k++) {
+            pos += (size_t)snprintf(line + pos, sizeof(line) - pos, "%02x ", buf[off + k]);
+        }
+        LOGI("%s[%03d]: %s\r\n", prefix, off, line);
+    }
+}
+
+static void gp_log_ascii_str(const char *label, const uint8_t *desc, int len)
+{
+    int real_len = (len >= 2 && desc[0] > 0 && desc[0] < len) ? desc[0] : len;
+    char out[64];
+    size_t pos = 0;
+    for (int i = 2; i + 1 < real_len && pos + 1 < sizeof(out); i += 2) {
+        uint8_t ch = desc[i];
+        out[pos++] = (ch >= 0x20 && ch <= 0x7E) ? (char)ch : '.';
+    }
+    out[pos] = '\0';
+    LOGI("  STR %s (len=%d): \"%s\"\r\n", label, real_len, out);
+}
+
+static void gp_do_msos_and_strings(struct usbh_hubport *hport, uint8_t intf, bool is_xinput)
+{
+    if (hport == NULL || hport->ep0 == NULL) {
+        return;
+    }
+    struct usb_setup_packet *setup = &hport->setup;
+
+    /* 1. Standard String Descriptors 0/1/2/3 (what Windows/Linux always read) */
+    uint8_t str_ids[3] = {
+        hport->device_desc.iManufacturer,
+        hport->device_desc.iProduct,
+        hport->device_desc.iSerialNumber,
+    };
+    const char *str_names[3] = {"Mfr", "Prod", "Ser"};
+
+    memset(s_ctrl_buf, 0, sizeof(s_ctrl_buf));
+    setup->bmRequestType = USB_REQUEST_DIR_IN | USB_REQUEST_STANDARD | USB_REQUEST_RECIPIENT_DEVICE;
+    setup->bRequest = USB_REQUEST_GET_DESCRIPTOR;
+    setup->wValue = (uint16_t)(USB_DESCRIPTOR_TYPE_STRING << 8);
+    setup->wIndex = 0;
+    setup->wLength = 4;
+    int r = usbh_control_transfer(hport->ep0, setup, s_ctrl_buf);
+    uint16_t lang = (r >= 4) ? (uint16_t)(s_ctrl_buf[2] | (s_ctrl_buf[3] << 8)) : 0x0409;
+    LOGI("  STR LangID ret=%d lang=0x%04x\r\n", r, lang);
+
+    for (int i = 0; i < 3; i++) {
+        if (str_ids[i] == 0) continue;
+        memset(s_ctrl_buf, 0, sizeof(s_ctrl_buf));
+        setup->bmRequestType = USB_REQUEST_DIR_IN | USB_REQUEST_STANDARD | USB_REQUEST_RECIPIENT_DEVICE;
+        setup->bRequest = USB_REQUEST_GET_DESCRIPTOR;
+        setup->wValue = (uint16_t)((USB_DESCRIPTOR_TYPE_STRING << 8) | str_ids[i]);
+        setup->wIndex = lang;
+        setup->wLength = 128;
+        r = usbh_control_transfer(hport->ep0, setup, s_ctrl_buf);
+        if (r > 2) {
+            gp_log_ascii_str(str_names[i], s_ctrl_buf, r);
+        } else {
+            LOGI("  STR %s(idx=%u) ret=%d\r\n", str_names[i], str_ids[i], r);
+        }
+    }
+
+    /* 2. Microsoft OS 1.0 String Descriptor (index 0xEE -> "MSFT100" + bMS_VendorCode) */
+    memset(s_ctrl_buf, 0, sizeof(s_ctrl_buf));
+    setup->bmRequestType = USB_REQUEST_DIR_IN | USB_REQUEST_STANDARD | USB_REQUEST_RECIPIENT_DEVICE;
+    setup->bRequest = USB_REQUEST_GET_DESCRIPTOR;
+    setup->wValue = (uint16_t)((USB_DESCRIPTOR_TYPE_STRING << 8) | 0xEE);
+    setup->wIndex = 0x0000;
+    setup->wLength = 18;
+    r = usbh_control_transfer(hport->ep0, setup, s_ctrl_buf);
+    LOGI("  MS OS 0xEE ret=%d\r\n", r);
+    if (r >= 18) {
+        gp_dump_hex("  MS0xEE", s_ctrl_buf, r);
+        uint8_t vcode = s_ctrl_buf[16];
+        if (vcode != 0) {
+            /* 3. Extended Compat ID Feature Descriptor (wIndex = 0x0004) */
+            memset(s_ctrl_buf, 0, sizeof(s_ctrl_buf));
+            setup->bmRequestType = USB_REQUEST_DIR_IN | USB_REQUEST_VENDOR | USB_REQUEST_RECIPIENT_DEVICE;
+            setup->bRequest = vcode;
+            setup->wValue = 0x0000;
+            setup->wIndex = 0x0004;
+            setup->wLength = 64;
+            r = usbh_control_transfer(hport->ep0, setup, s_ctrl_buf);
+            LOGI("  MS ExtCompatID(vc=0x%02x) ret=%d\r\n", vcode, r);
+            if (r > 0) {
+                gp_dump_hex("  MSCID", s_ctrl_buf, r);
+            }
+
+            /* 4. Extended Properties Feature Descriptor (wIndex = 0x0005) */
+            memset(s_ctrl_buf, 0, sizeof(s_ctrl_buf));
+            setup->bmRequestType = USB_REQUEST_DIR_IN | USB_REQUEST_VENDOR | USB_REQUEST_RECIPIENT_INTERFACE;
+            setup->bRequest = vcode;
+            setup->wValue = intf;
+            setup->wIndex = 0x0005;
+            setup->wLength = 128;
+            r = usbh_control_transfer(hport->ep0, setup, s_ctrl_buf);
+            LOGI("  MS ExtProp(vc=0x%02x,if=%u) ret=%d\r\n", vcode, intf, r);
+            if (r > 0) {
+                gp_dump_hex("  MSPRP", s_ctrl_buf, (r > 64) ? 64 : r);
+            }
+        }
+    }
+
+    /* 5. Dump raw config descriptor if available */
+    if (hport->raw_config_desc != NULL) {
+        uint16_t tlen = hport->config.config_desc.wTotalLength;
+        LOGI("  Raw Config Desc len=%u\r\n", (unsigned)tlen);
+        gp_dump_hex("  CFG", hport->raw_config_desc, (tlen > 128) ? 128 : (int)tlen);
+    }
+
+    /* 6. Standard Xbox 360 vendor control requests used by Windows/xpad */
+    if (is_xinput) {
+        memset(s_ctrl_buf, 0, sizeof(s_ctrl_buf));
+        setup->bmRequestType = 0xC1; /* IN | VENDOR | INTERFACE */
+        setup->bRequest = 0x01;
+        setup->wValue = 0x0100;
+        setup->wIndex = intf;
+        setup->wLength = 20;
+        r = usbh_control_transfer(hport->ep0, setup, s_ctrl_buf);
+        LOGI("  XInput EP0 cap(0xC1,0x01,0x0100) ret=%d\r\n", r);
+        if (r > 0) {
+            gp_dump_hex("  XCAP", s_ctrl_buf, r);
+        }
+
+        memset(s_ctrl_buf, 0, sizeof(s_ctrl_buf));
+        setup->bmRequestType = 0xC1;
+        setup->bRequest = 0x01;
+        setup->wValue = 0x0000;
+        setup->wIndex = intf;
+        setup->wLength = 8;
+        r = usbh_control_transfer(hport->ep0, setup, s_ctrl_buf);
+        LOGI("  XInput EP0 state(0xC1,0x01,0x0000) ret=%d\r\n", r);
+        if (r > 0) {
+            gp_dump_hex("  XST", s_ctrl_buf, r);
+        }
+    }
+}
+
+void usb_gamepad_probe_msos(void)
+{
+    if (!s_dev.active || s_dev.hport == NULL) {
+        LOGW("No active gamepad for MS OS probe\r\n");
+        return;
+    }
+    LOGI("=== MS OS / STRING PROBE (%04x:%04x proto=%d) ===\r\n",
+         s_state.vid, s_state.pid, (int)s_dev.proto);
+    gp_do_msos_and_strings(s_dev.hport, s_dev.intf, s_dev.proto == GP_PROTO_XINPUT_360);
+}
+
 static void gp_hex_summary(const uint8_t *buf, uint8_t len, char *out, size_t out_sz)
 {
     size_t pos = 0;
@@ -124,51 +282,70 @@ static void gp_hex_summary(const uint8_t *buf, uint8_t len, char *out, size_t ou
 
 static void gp_parse_xinput(const uint8_t *buf, uint8_t len)
 {
-    if (len < 14 || buf[0] != 0x00 || buf[1] < 0x14) {
+    /* Parse every 20-byte report chunk in case multiple reports coalesce inside a 64B packet */
+    uint32_t tested_add = 0;
+    uint32_t last_btns = 0;
+    uint8_t lt = 0, rt = 0;
+    int16_t lx = 0, rx = 0;
+    int32_t ly = 0, ry = 0;
+    bool got = false;
+
+    for (uint8_t off = 0; off + 20 <= len; off += 20) {
+        const uint8_t *p = buf + off;
+        if (p[0] != 0x00 || p[1] < 0x14) {
+            continue;
+        }
+        uint8_t b2 = p[2];
+        uint8_t b3 = p[3];
+        lt = p[4];
+        rt = p[5];
+        lx = (int16_t)((uint16_t)p[6] | ((uint16_t)p[7] << 8));
+        int16_t ly_raw = (int16_t)((uint16_t)p[8] | ((uint16_t)p[9] << 8));
+        rx = (int16_t)((uint16_t)p[10] | ((uint16_t)p[11] << 8));
+        int16_t ry_raw = (int16_t)((uint16_t)p[12] | ((uint16_t)p[13] << 8));
+
+        /* Convert XInput (+Y=up) to Gamepad API convention (-Y=up) */
+        ly = -((int32_t)ly_raw);
+        ry = -((int32_t)ry_raw);
+        if (ly > 32767) ly = 32767;
+        if (ly < -32768) ly = -32768;
+        if (ry > 32767) ry = 32767;
+        if (ry < -32768) ry = -32768;
+
+        uint32_t btns = 0;
+        if (b2 & 0x01) btns |= (1u << GP_BTN_UP);
+        if (b2 & 0x02) btns |= (1u << GP_BTN_DOWN);
+        if (b2 & 0x04) btns |= (1u << GP_BTN_LEFT);
+        if (b2 & 0x08) btns |= (1u << GP_BTN_RIGHT);
+        if (b2 & 0x10) btns |= (1u << GP_BTN_MENU);
+        if (b2 & 0x20) btns |= (1u << GP_BTN_VIEW);
+        if (b2 & 0x40) btns |= (1u << GP_BTN_L3);
+        if (b2 & 0x80) btns |= (1u << GP_BTN_R3);
+
+        if (b3 & 0x01) btns |= (1u << GP_BTN_LB);
+        if (b3 & 0x02) btns |= (1u << GP_BTN_RB);
+        if (b3 & 0x04) btns |= (1u << GP_BTN_HOME);
+        if (b3 & 0x10) btns |= (1u << GP_BTN_A);
+        if (b3 & 0x20) btns |= (1u << GP_BTN_B);
+        if (b3 & 0x40) btns |= (1u << GP_BTN_X);
+        if (b3 & 0x80) btns |= (1u << GP_BTN_Y);
+
+        if (lt >= GP_TRIGGER_DIGITAL_THRESH) btns |= (1u << GP_BTN_LT);
+        if (rt >= GP_TRIGGER_DIGITAL_THRESH) btns |= (1u << GP_BTN_RT);
+
+        tested_add |= btns;
+        last_btns = btns;
+        got = true;
+    }
+
+    if (!got) {
         return;
     }
-    uint8_t b2 = buf[2];
-    uint8_t b3 = buf[3];
-    uint8_t lt = buf[4];
-    uint8_t rt = buf[5];
-    int16_t lx = (int16_t)((uint16_t)buf[6] | ((uint16_t)buf[7] << 8));
-    int16_t ly_raw = (int16_t)((uint16_t)buf[8] | ((uint16_t)buf[9] << 8));
-    int16_t rx = (int16_t)((uint16_t)buf[10] | ((uint16_t)buf[11] << 8));
-    int16_t ry_raw = (int16_t)((uint16_t)buf[12] | ((uint16_t)buf[13] << 8));
-
-    /* Convert XInput (+Y=up) to Gamepad API convention (-Y=up) */
-    int32_t ly = -((int32_t)ly_raw);
-    int32_t ry = -((int32_t)ry_raw);
-    if (ly > 32767) ly = 32767;
-    if (ly < -32768) ly = -32768;
-    if (ry > 32767) ry = 32767;
-    if (ry < -32768) ry = -32768;
-
-    uint32_t btns = 0;
-    if (b2 & 0x01) btns |= (1u << GP_BTN_UP);
-    if (b2 & 0x02) btns |= (1u << GP_BTN_DOWN);
-    if (b2 & 0x04) btns |= (1u << GP_BTN_LEFT);
-    if (b2 & 0x08) btns |= (1u << GP_BTN_RIGHT);
-    if (b2 & 0x10) btns |= (1u << GP_BTN_MENU);
-    if (b2 & 0x20) btns |= (1u << GP_BTN_VIEW);
-    if (b2 & 0x40) btns |= (1u << GP_BTN_L3);
-    if (b2 & 0x80) btns |= (1u << GP_BTN_R3);
-
-    if (b3 & 0x01) btns |= (1u << GP_BTN_LB);
-    if (b3 & 0x02) btns |= (1u << GP_BTN_RB);
-    if (b3 & 0x04) btns |= (1u << GP_BTN_HOME);
-    if (b3 & 0x10) btns |= (1u << GP_BTN_A);
-    if (b3 & 0x20) btns |= (1u << GP_BTN_B);
-    if (b3 & 0x40) btns |= (1u << GP_BTN_X);
-    if (b3 & 0x80) btns |= (1u << GP_BTN_Y);
-
-    if (lt >= GP_TRIGGER_DIGITAL_THRESH) btns |= (1u << GP_BTN_LT);
-    if (rt >= GP_TRIGGER_DIGITAL_THRESH) btns |= (1u << GP_BTN_RT);
 
     GLOBAL_INT_DECLARATION();
     GLOBAL_INT_DISABLE();
-    s_state.buttons_pressed = btns;
-    s_state.buttons_tested |= btns;
+    s_state.buttons_pressed = last_btns;
+    s_state.buttons_tested |= tested_add;
     s_state.lt = lt;
     s_state.rt = rt;
     s_state.lx = lx;
@@ -532,12 +709,17 @@ void usb_gamepad_poll(void)
 
     uint32_t now = rtos_get_time();
 
-    /* Send one-time XInput Player 1 LED solid command or dump HID report descriptor */
+    /* Run Windows/xpad-like string + MS OS 1.0 handshake IMMEDIATELY on connect */
     if (!s_dev.init_sent) {
         s_dev.init_sent = true;
-        if (s_dev.proto == GP_PROTO_XINPUT_360 && s_dev.ep_out != NULL) {
-            const uint8_t led_p1[3] = {0x01, 0x03, 0x06}; /* P1 LED ON */
-            gp_send_out(&s_dev, led_p1, sizeof(led_p1));
+        if (s_dev.proto == GP_PROTO_XINPUT_360) {
+            LOGI("=== XInput handshake start ===\r\n");
+            gp_do_msos_and_strings(s_dev.hport, s_dev.intf, true);
+            if (s_dev.ep_out != NULL) {
+                const uint8_t led_p1[3] = {0x01, 0x03, 0x06}; /* P1 LED ON */
+                gp_send_out(&s_dev, led_p1, sizeof(led_p1));
+            }
+            LOGI("=== XInput handshake done ===\r\n");
         } else if (s_dev.proto == GP_PROTO_HID_GENERIC && s_dev.hport != NULL && s_dev.hport->ep0 != NULL) {
             static uint8_t rpt_desc[256] __attribute__((aligned(32)));
             struct usb_setup_packet *setup = &s_dev.hport->setup;

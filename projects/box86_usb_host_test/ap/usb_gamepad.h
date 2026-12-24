@@ -66,6 +66,7 @@ void usb_gamepad_request_rumble(uint8_t low, uint8_t high, uint16_t duration_ms)
 void usb_gamepad_poll(void);
 void usb_gamepad_on_mount(struct usbh_hubport *hport);
 void usb_gamepad_on_unmount(struct usbh_hubport *hport);
+void usb_gamepad_probe_msos(void);
 void usb_gamepad_dump_tree(void);
 
 #ifdef __cplusplus
