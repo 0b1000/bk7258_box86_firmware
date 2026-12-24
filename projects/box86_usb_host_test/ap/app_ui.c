@@ -1,83 +1,195 @@
 #include "app_ui.h"
+#include "ui_internal.h"
 
-#include <stdio.h>
-#include <string.h>
 #include <os/os.h>
-#include "lvgl.h"
-
-typedef struct {
-    lv_obj_t *state_badge;
-    lv_obj_t *state_lbl;
-    lv_obj_t *dev_lbl;
-    lv_obj_t *msc_lbl;
-    lv_obj_t *regs_lbl;
-    lv_obj_t *hint_lbl;
-} app_ui_ctx_t;
-
-static app_ui_ctx_t s_ui = {0};
-static usb_host_ui_snapshot_t s_pending = {
-    .state = "Initializing...",
-    .dev_info = "Device: waiting...",
-    .msc_info = "MSC: not ready",
-    .regs_info = "DEVCTL=-- POWER=-- FRAME=--",
-    .state_color = 0x64748B,
-};
-static bool s_dirty = true;
 
 extern void app_usb_request_action(int action);
 
-static void app_ui_btn_reopen_cb(lv_event_t *e)
+typedef struct {
+    lv_obj_t *tab_btn[APP_PAGE_COUNT];
+    lv_obj_t *tab_lbl[APP_PAGE_COUNT];
+    lv_obj_t *top_badge;
+    lv_obj_t *top_badge_lbl;
+    lv_obj_t *pages[APP_PAGE_COUNT];
+    app_page_t cur_page;
+} app_ui_shell_t;
+
+static app_ui_shell_t s_ui = {0};
+
+static usb_probe_info_t s_probe = {0};
+static bool s_probe_dirty = true;
+static usb_msc_info_t s_msc = {0};
+static bool s_msc_dirty = true;
+static volatile int s_req_page = -1;
+
+const char *ui_speed_str(uint8_t speed)
 {
-    (void)e;
-    app_usb_request_action(1); /* reopen host */
+    switch (speed) {
+    case 1: return "LS 1.5M";
+    case 2: return "FS 12M";
+    case 3: return "HS 480M";
+    default: return "--";
+    }
 }
 
-static void app_ui_btn_msc_cb(lv_event_t *e)
+lv_obj_t *ui_make_card(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                       lv_coord_t w, lv_coord_t h, uint32_t bg, uint32_t border)
+{
+    lv_obj_t *c = lv_obj_create(parent);
+    lv_obj_set_size(c, w, h);
+    lv_obj_set_pos(c, x, y);
+    lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(c, lv_color_hex(bg), 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(border), 0);
+    lv_obj_set_style_border_width(c, 1, 0);
+    lv_obj_set_style_radius(c, 12, 0);
+    lv_obj_set_style_pad_all(c, 0, 0);
+    return c;
+}
+
+lv_obj_t *ui_make_btn(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                      lv_coord_t w, lv_coord_t h, const char *txt,
+                      uint32_t bg, lv_event_cb_t cb, void *user)
+{
+    lv_obj_t *b = lv_btn_create(parent);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+    lv_obj_set_style_radius(b, 9, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, txt);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xF8FAFC), 0);
+    lv_obj_center(l);
+    return b;
+}
+
+void ui_switch_page(app_page_t page)
+{
+    if (page >= APP_PAGE_COUNT) {
+        return;
+    }
+    s_ui.cur_page = page;
+    for (int i = 0; i < APP_PAGE_COUNT; i++) {
+        bool active = (i == (int)page);
+        if (s_ui.pages[i] != NULL) {
+            if (active) {
+                lv_obj_clear_flag(s_ui.pages[i], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_ui.pages[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (s_ui.tab_btn[i] != NULL) {
+            lv_obj_set_style_bg_color(s_ui.tab_btn[i],
+                                      lv_color_hex(active ? 0x2563EB : 0x1E293B), 0);
+            lv_obj_set_style_border_color(s_ui.tab_btn[i],
+                                          lv_color_hex(active ? 0x60A5FA : 0x334155), 0);
+        }
+        if (s_ui.tab_lbl[i] != NULL) {
+            lv_obj_set_style_text_color(s_ui.tab_lbl[i],
+                                        lv_color_hex(active ? 0xFFFFFF : 0x94A3B8), 0);
+        }
+    }
+}
+
+void ui_tab_click_cb(lv_event_t *e)
+{
+    app_page_t p = (app_page_t)(intptr_t)lv_event_get_user_data(e);
+    ui_switch_page(p);
+}
+
+void ui_reopen_host_cb(lv_event_t *e)
 {
     (void)e;
-    app_usb_request_action(2); /* probe msc / fatfs */
+    app_usb_request_action(1);
+}
+
+void app_ui_update_probe(const usb_probe_info_t *info)
+{
+    if (info == NULL) {
+        return;
+    }
+    GLOBAL_INT_DECLARATION();
+    GLOBAL_INT_DISABLE();
+    s_probe = *info;
+    s_probe_dirty = true;
+    GLOBAL_INT_RESTORE();
+}
+
+void app_ui_update_msc(const usb_msc_info_t *info)
+{
+    if (info == NULL) {
+        return;
+    }
+    GLOBAL_INT_DECLARATION();
+    GLOBAL_INT_DISABLE();
+    s_msc = *info;
+    s_msc_dirty = true;
+    GLOBAL_INT_RESTORE();
+}
+
+void app_ui_request_page(app_page_t page)
+{
+    if (page < APP_PAGE_COUNT) {
+        s_req_page = (int)page;
+    }
 }
 
 static void app_ui_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
-    if (!s_dirty) {
-        return;
+
+    if (s_req_page >= 0) {
+        int p = s_req_page;
+        s_req_page = -1;
+        ui_switch_page((app_page_t)p);
     }
-    usb_host_ui_snapshot_t snap;
+
+    gamepad_state_t gp;
+    usb_gamepad_get_state(&gp);
+
+    usb_probe_info_t pr;
+    bool pr_d;
+    usb_msc_info_t msc;
+    bool msc_d;
     GLOBAL_INT_DECLARATION();
     GLOBAL_INT_DISABLE();
-    snap = s_pending;
-    s_dirty = false;
+    pr = s_probe;
+    pr_d = s_probe_dirty;
+    s_probe_dirty = false;
+    msc = s_msc;
+    msc_d = s_msc_dirty;
+    s_msc_dirty = false;
     GLOBAL_INT_RESTORE();
 
-    if (s_ui.state_badge != NULL) {
-        lv_obj_set_style_bg_color(s_ui.state_badge, lv_color_hex(snap.state_color), 0);
+    /* Top badge */
+    if (gp.is_msc || pr.is_msc) {
+        lv_obj_set_style_bg_color(s_ui.top_badge, lv_color_hex(0x0284C7), 0);
+        lv_label_set_text(s_ui.top_badge_lbl, "U-Disk");
+    } else if (gp.proto == GP_PROTO_XINPUT_360) {
+        lv_obj_set_style_bg_color(s_ui.top_badge, lv_color_hex(0x16A34A), 0);
+        lv_label_set_text(s_ui.top_badge_lbl, "XInput");
+    } else if (gp.proto == GP_PROTO_HID_GENERIC) {
+        lv_obj_set_style_bg_color(s_ui.top_badge, lv_color_hex(0x0D9488), 0);
+        lv_label_set_text(s_ui.top_badge_lbl, "HID");
+    } else if (pr.connected) {
+        lv_obj_set_style_bg_color(s_ui.top_badge, lv_color_hex(0xD97706), 0);
+        lv_label_set_text(s_ui.top_badge_lbl, "Unbound");
+    } else {
+        lv_obj_set_style_bg_color(s_ui.top_badge, lv_color_hex(0x475569), 0);
+        lv_label_set_text(s_ui.top_badge_lbl, "Waiting");
     }
-    if (s_ui.state_lbl != NULL) {
-        lv_label_set_text(s_ui.state_lbl, snap.state);
-    }
-    if (s_ui.dev_lbl != NULL) {
-        lv_label_set_text(s_ui.dev_lbl, snap.dev_info);
-    }
-    if (s_ui.msc_lbl != NULL) {
-        lv_label_set_text(s_ui.msc_lbl, snap.msc_info);
-    }
-    if (s_ui.regs_lbl != NULL) {
-        lv_label_set_text(s_ui.regs_lbl, snap.regs_info);
-    }
-}
 
-void app_ui_update_snapshot(const usb_host_ui_snapshot_t *snap)
-{
-    if (snap == NULL) {
-        return;
+    if (pr_d) {
+        ui_probe_refresh(&pr);
     }
-    GLOBAL_INT_DECLARATION();
-    GLOBAL_INT_DISABLE();
-    s_pending = *snap;
-    s_dirty = true;
-    GLOBAL_INT_RESTORE();
+    if (msc_d) {
+        ui_msc_refresh(&msc);
+    }
+    if (s_ui.cur_page == APP_PAGE_GAMEPAD) {
+        ui_gamepad_refresh(&gp);
+    }
 }
 
 void app_ui_init(void)
@@ -87,94 +199,59 @@ void app_ui_init(void)
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *title = lv_label_create(scr);
-    lv_label_set_text(title, "BOX86 USB Host Test");
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(0xF8FAFC), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+    /* Top tab bar */
+    static const char *const tab_titles[APP_PAGE_COUNT] = {"Probe", "MSC", "Gamepad"};
+    const lv_coord_t tab_w[APP_PAGE_COUNT] = {92, 82, 114};
+    lv_coord_t tx = 14;
+    for (int i = 0; i < APP_PAGE_COUNT; i++) {
+        lv_obj_t *b = lv_btn_create(scr);
+        lv_obj_set_size(b, tab_w[i], 30);
+        lv_obj_set_pos(b, tx, 8);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x1E293B), 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(0x334155), 0);
+        lv_obj_set_style_border_width(b, 1, 0);
+        lv_obj_set_style_radius(b, 8, 0);
+        lv_obj_add_event_cb(b, ui_tab_click_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 
-    lv_obj_t *sub = lv_label_create(scr);
-    lv_label_set_text(sub, "BK7258 MUSB Host | MSC / U-Disk Probe");
-    lv_obj_set_style_text_font(sub, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(sub, lv_color_hex(0x94A3B8), 0);
-    lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 58);
+        lv_obj_t *l = lv_label_create(b);
+        lv_label_set_text(l, tab_titles[i]);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+        lv_obj_center(l);
 
-    lv_obj_t *card = lv_obj_create(scr);
-    lv_obj_set_size(card, 432, 260);
-    lv_obj_align(card, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(card, lv_color_hex(0x182238), 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(0x334155), 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_radius(card, 14, 0);
-    lv_obj_set_style_pad_all(card, 18, 0);
+        s_ui.tab_btn[i] = b;
+        s_ui.tab_lbl[i] = l;
+        tx += tab_w[i] + 8;
+    }
 
-    s_ui.state_badge = lv_obj_create(card);
-    lv_obj_set_size(s_ui.state_badge, 392, 46);
-    lv_obj_align(s_ui.state_badge, LV_ALIGN_TOP_MID, 0, 2);
-    lv_obj_clear_flag(s_ui.state_badge, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(s_ui.state_badge, lv_color_hex(0x475569), 0);
-    lv_obj_set_style_border_width(s_ui.state_badge, 0, 0);
-    lv_obj_set_style_radius(s_ui.state_badge, 10, 0);
+    s_ui.top_badge = lv_obj_create(scr);
+    lv_obj_set_size(s_ui.top_badge, 120, 30);
+    lv_obj_set_pos(s_ui.top_badge, 346, 8);
+    lv_obj_clear_flag(s_ui.top_badge, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(s_ui.top_badge, lv_color_hex(0x475569), 0);
+    lv_obj_set_style_border_width(s_ui.top_badge, 0, 0);
+    lv_obj_set_style_radius(s_ui.top_badge, 8, 0);
+    s_ui.top_badge_lbl = lv_label_create(s_ui.top_badge);
+    lv_label_set_text(s_ui.top_badge_lbl, "Waiting");
+    lv_obj_set_style_text_font(s_ui.top_badge_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(s_ui.top_badge_lbl, lv_color_hex(0xF8FAFC), 0);
+    lv_obj_center(s_ui.top_badge_lbl);
 
-    s_ui.state_lbl = lv_label_create(s_ui.state_badge);
-    lv_label_set_text(s_ui.state_lbl, "Initializing...");
-    lv_obj_set_style_text_font(s_ui.state_lbl, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(s_ui.state_lbl, lv_color_hex(0xF8FAFC), 0);
-    lv_obj_center(s_ui.state_lbl);
+    /* Three full-width page containers */
+    for (int i = 0; i < APP_PAGE_COUNT; i++) {
+        lv_obj_t *p = lv_obj_create(scr);
+        lv_obj_set_size(p, 480, 434);
+        lv_obj_set_pos(p, 0, 44);
+        lv_obj_clear_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(p, 0, 0);
+        lv_obj_set_style_pad_all(p, 0, 0);
+        s_ui.pages[i] = p;
+    }
 
-    s_ui.dev_lbl = lv_label_create(card);
-    lv_obj_set_width(s_ui.dev_lbl, 392);
-    lv_label_set_long_mode(s_ui.dev_lbl, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(s_ui.dev_lbl, "Device: waiting...");
-    lv_obj_set_style_text_font(s_ui.dev_lbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_ui.dev_lbl, lv_color_hex(0xE2E8F0), 0);
-    lv_obj_align(s_ui.dev_lbl, LV_ALIGN_TOP_LEFT, 2, 64);
+    ui_probe_build(s_ui.pages[APP_PAGE_PROBE]);
+    ui_msc_build(s_ui.pages[APP_PAGE_MSC]);
+    ui_gamepad_build(s_ui.pages[APP_PAGE_GAMEPAD]);
+    ui_switch_page(APP_PAGE_PROBE);
 
-    s_ui.msc_lbl = lv_label_create(card);
-    lv_obj_set_width(s_ui.msc_lbl, 392);
-    lv_label_set_long_mode(s_ui.msc_lbl, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(s_ui.msc_lbl, "MSC: not ready");
-    lv_obj_set_style_text_font(s_ui.msc_lbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_ui.msc_lbl, lv_color_hex(0x38BDF8), 0);
-    lv_obj_align(s_ui.msc_lbl, LV_ALIGN_TOP_LEFT, 2, 120);
-
-    s_ui.regs_lbl = lv_label_create(card);
-    lv_obj_set_width(s_ui.regs_lbl, 392);
-    lv_label_set_long_mode(s_ui.regs_lbl, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(s_ui.regs_lbl, "DEVCTL=-- POWER=-- FRAME=--");
-    lv_obj_set_style_text_font(s_ui.regs_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(s_ui.regs_lbl, lv_color_hex(0x94A3B8), 0);
-    lv_obj_align(s_ui.regs_lbl, LV_ALIGN_TOP_LEFT, 2, 180);
-
-    /* Action buttons */
-    lv_obj_t *btn_reopen = lv_btn_create(scr);
-    lv_obj_set_size(btn_reopen, 200, 48);
-    lv_obj_align(btn_reopen, LV_ALIGN_BOTTOM_LEFT, 24, -46);
-    lv_obj_set_style_bg_color(btn_reopen, lv_color_hex(0x2563EB), 0);
-    lv_obj_set_style_radius(btn_reopen, 10, 0);
-    lv_obj_add_event_cb(btn_reopen, app_ui_btn_reopen_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *r_lbl = lv_label_create(btn_reopen);
-    lv_label_set_text(r_lbl, "Reopen Host");
-    lv_obj_set_style_text_font(r_lbl, &lv_font_montserrat_16, 0);
-    lv_obj_center(r_lbl);
-
-    lv_obj_t *btn_msc = lv_btn_create(scr);
-    lv_obj_set_size(btn_msc, 200, 48);
-    lv_obj_align(btn_msc, LV_ALIGN_BOTTOM_RIGHT, -24, -46);
-    lv_obj_set_style_bg_color(btn_msc, lv_color_hex(0x0D9488), 0);
-    lv_obj_set_style_radius(btn_msc, 10, 0);
-    lv_obj_add_event_cb(btn_msc, app_ui_btn_msc_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *m_lbl = lv_label_create(btn_msc);
-    lv_label_set_text(m_lbl, "Probe MSC");
-    lv_obj_set_style_text_font(m_lbl, &lv_font_montserrat_16, 0);
-    lv_obj_center(m_lbl);
-
-    s_ui.hint_lbl = lv_label_create(scr);
-    lv_label_set_text(s_ui.hint_lbl, "CLI: app status | reopen | lsusb | msc");
-    lv_obj_set_style_text_font(s_ui.hint_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(s_ui.hint_lbl, lv_color_hex(0x64748B), 0);
-    lv_obj_align(s_ui.hint_lbl, LV_ALIGN_BOTTOM_MID, 0, -16);
-
-    lv_timer_create(app_ui_timer_cb, 200, NULL);
+    lv_timer_create(app_ui_timer_cb, 33, NULL);
 }

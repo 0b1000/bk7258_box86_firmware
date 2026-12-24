@@ -26,6 +26,7 @@
 #include "lcd_backlight.h"
 #include "tp_chsc5xxx.h"
 #include "app_ui.h"
+#include "usb_gamepad.h"
 
 #define TAG "box86_usbh"
 
@@ -50,7 +51,6 @@
 #define MUSB_OFF_USR_CFG     0x710
 
 extern struct usbh_msc *current_msc_class;
-extern int lsusb(int argc, char **argv);
 
 static bk_display_rgb_ctlr_config_t s_rgb_ctlr_config = {
     .lcd_device = &lcd_device_box86,
@@ -68,13 +68,8 @@ static uint8_t s_sector0_buf[512] __attribute__((aligned(32)));
 static FATFS *s_udisk_fs = NULL;
 static beken_thread_t s_mon_thread = NULL;
 
-static usb_host_ui_snapshot_t s_ui_snap = {
-    .state = "Starting...",
-    .dev_info = "Device: waiting...",
-    .msc_info = "MSC: not ready",
-    .regs_info = "DEVCTL=-- POWER=-- FRAME=--",
-    .state_color = 0x475569,
-};
+static usb_probe_info_t s_probe_info = {0};
+static usb_msc_info_t s_msc_info = {0};
 
 static const char *usb_speed_str(uint8_t speed)
 {
@@ -109,11 +104,15 @@ static void dump_musb_regs(const char *reason)
          reason, (unsigned)devid, (unsigned)verid, (unsigned)rsten,
          (unsigned)gstat, (unsigned)cfg, (int)s_dev_mounted, (int)usbh_ms_media_get_status());
 
-    snprintf(s_ui_snap.regs_info, sizeof(s_ui_snap.regs_info),
-             "DEVCTL=0x%02x(FS=%d LS=%d V=%d H=%d) PWR=0x%02x FRM=%u",
-             devctl, !!(devctl & 0x40), !!(devctl & 0x20),
-             (devctl >> 3) & 0x03, !!(devctl & 0x04), power, (unsigned)frame);
-    app_ui_update_snapshot(&s_ui_snap);
+    s_probe_info.usb_open = s_usb_opened;
+    s_probe_info.faddr = faddr;
+    s_probe_info.power = power;
+    s_probe_info.ie = ie;
+    s_probe_info.devctl = devctl;
+    s_probe_info.frame = frame;
+    s_probe_info.gstat = gstat;
+    s_probe_info.cfg = cfg;
+    app_ui_update_probe(&s_probe_info);
 }
 
 void usbh_device_mount_done_callback(struct usbh_hubport *hport)
@@ -131,23 +130,53 @@ void usbh_device_mount_done_callback(struct usbh_hubport *hport)
          hport->device_desc.bNumConfigurations,
          hport->config.config_desc.bNumInterfaces);
 
+    memset(&s_probe_info, 0, sizeof(s_probe_info));
+    s_probe_info.usb_open = s_usb_opened;
+    s_probe_info.connected = true;
+    s_probe_info.port = hport->port;
+    s_probe_info.addr = hport->dev_addr;
+    s_probe_info.speed = hport->speed;
+    s_probe_info.vid = hport->device_desc.idVendor;
+    s_probe_info.pid = hport->device_desc.idProduct;
+    s_probe_info.bcd_usb = hport->device_desc.bcdUSB;
+    s_probe_info.dev_cls = hport->device_desc.bDeviceClass;
+    s_probe_info.dev_sub = hport->device_desc.bDeviceSubClass;
+    s_probe_info.dev_proto = hport->device_desc.bDeviceProtocol;
+    s_probe_info.num_if = hport->config.config_desc.bNumInterfaces;
+
+    bool has_msc = false;
+    bool has_gp = false;
     for (uint8_t i = 0; i < hport->config.config_desc.bNumInterfaces; i++) {
         struct usbh_interface *intf = &hport->config.intf[i];
         struct usb_interface_descriptor *id = &intf->altsetting[0].intf_desc;
+        const char *drv = (intf->class_driver && intf->class_driver->driver_name)
+                              ? intf->class_driver->driver_name
+                              : "(none)";
         LOGI("  IF[%u]: class=%02x/%02x/%02x eps=%u drv=%s dev=%s\r\n",
              i, id->bInterfaceClass, id->bInterfaceSubClass, id->bInterfaceProtocol,
-             id->bNumEndpoints,
-             (intf->class_driver && intf->class_driver->driver_name) ? intf->class_driver->driver_name : "(none)",
-             intf->devname[0] ? intf->devname : "(none)");
+             id->bNumEndpoints, drv, intf->devname[0] ? intf->devname : "(none)");
+        if (strcmp(drv, "msc") == 0) has_msc = true;
+        if (strcmp(drv, "xinput") == 0 || strcmp(drv, "hid_gp") == 0) has_gp = true;
+        if (i < MAX_PROBE_INTFS) {
+            usb_probe_intf_t *pi = &s_probe_info.intfs[i];
+            pi->cls = id->bInterfaceClass;
+            pi->sub = id->bInterfaceSubClass;
+            pi->proto = id->bInterfaceProtocol;
+            pi->eps = id->bNumEndpoints;
+            snprintf(pi->drv, sizeof(pi->drv), "%s", drv);
+            for (uint8_t e = 0; e < id->bNumEndpoints; e++) {
+                uint8_t ea = intf->altsetting[0].ep[e].ep_desc.bEndpointAddress;
+                if ((ea & 0x80) && pi->ep_in == 0) pi->ep_in = ea;
+                if (!(ea & 0x80) && pi->ep_out == 0) pi->ep_out = ea;
+            }
+        }
     }
 
-    snprintf(s_ui_snap.state, sizeof(s_ui_snap.state), "Device Connected!");
-    s_ui_snap.state_color = 0x16A34A;
-    snprintf(s_ui_snap.dev_info, sizeof(s_ui_snap.dev_info),
-             "VID:PID %04x:%04x | %s\nAddr %u | bcdUSB %04x | IFs %u",
-             hport->device_desc.idVendor, hport->device_desc.idProduct,
-             usb_speed_str(hport->speed), hport->dev_addr,
-             hport->device_desc.bcdUSB, hport->config.config_desc.bNumInterfaces);
+    s_probe_info.is_msc = has_msc && usbh_ms_media_get_status();
+    s_probe_info.is_gamepad = has_gp;
+    app_ui_update_probe(&s_probe_info);
+
+    usb_gamepad_on_mount(hport);
 
     if (usbh_ms_media_get_status() && current_msc_class != NULL) {
         uint64_t cap_mb = ((uint64_t)current_msc_class->blocknum * current_msc_class->blocksize) / (1024ULL * 1024ULL);
@@ -155,30 +184,43 @@ void usbh_device_mount_done_callback(struct usbh_hubport *hport)
              (unsigned)current_msc_class->blocknum,
              (unsigned)current_msc_class->blocksize,
              (unsigned)cap_mb);
-        snprintf(s_ui_snap.msc_info, sizeof(s_ui_snap.msc_info),
-                 "MSC: %u MB (%u x %u B)\nProbing sector 0 & FatFs...",
-                 (unsigned)cap_mb,
-                 (unsigned)current_msc_class->blocknum,
-                 (unsigned)current_msc_class->blocksize);
+        memset(&s_msc_info, 0, sizeof(s_msc_info));
+        s_msc_info.ready = true;
+        s_msc_info.probed = false;
+        s_msc_info.vid = hport->device_desc.idVendor;
+        s_msc_info.pid = hport->device_desc.idProduct;
+        s_msc_info.speed = hport->speed;
+        s_msc_info.blocks = current_msc_class->blocknum;
+        s_msc_info.block_size = current_msc_class->blocksize;
+        s_msc_info.cap_mb = (uint32_t)cap_mb;
+        app_ui_update_msc(&s_msc_info);
         s_need_msc_probe = true;
+        app_ui_request_page(APP_PAGE_MSC);
+    } else if (has_gp) {
+        app_ui_request_page(APP_PAGE_GAMEPAD);
     } else {
-        snprintf(s_ui_snap.msc_info, sizeof(s_ui_snap.msc_info),
-                 "MSC: not ready (media_ready=%u)", (unsigned)usbh_ms_media_get_status());
+        app_ui_request_page(APP_PAGE_PROBE);
     }
-    app_ui_update_snapshot(&s_ui_snap);
 }
 
 void usbh_device_unmount_done_callback(struct usbh_hubport *hport)
 {
+    usb_gamepad_on_unmount(hport);
     s_dev_mounted = false;
     s_need_msc_probe = false;
     LOGW("=== USB DEVICE UNMOUNTED (port=%u addr=%u) ===\r\n",
          hport ? hport->port : 0, hport ? hport->dev_addr : 0);
-    snprintf(s_ui_snap.state, sizeof(s_ui_snap.state), "Disconnected");
-    s_ui_snap.state_color = 0xD97706;
-    snprintf(s_ui_snap.dev_info, sizeof(s_ui_snap.dev_info), "Device: waiting for U-Disk...");
-    snprintf(s_ui_snap.msc_info, sizeof(s_ui_snap.msc_info), "MSC: not ready");
-    app_ui_update_snapshot(&s_ui_snap);
+
+    s_probe_info.connected = false;
+    s_probe_info.is_msc = false;
+    s_probe_info.is_gamepad = false;
+    s_probe_info.num_if = 0;
+    app_ui_update_probe(&s_probe_info);
+
+    memset(&s_msc_info, 0, sizeof(s_msc_info));
+    app_ui_update_msc(&s_msc_info);
+
+    app_ui_request_page(APP_PAGE_PROBE);
 }
 
 static void probe_msc_and_fatfs(void)
@@ -204,7 +246,16 @@ static void probe_msc_and_fatfs(void)
              s_sector0_buf[12], s_sector0_buf[13], s_sector0_buf[14], s_sector0_buf[15]);
     }
 
-    /* Try mounting FatFs on drive 2: (DISK_NUMBER_UDISK) and listing root dir */
+    s_msc_info.ready = true;
+    s_msc_info.probed = true;
+    s_msc_info.blocks = blknum;
+    s_msc_info.block_size = (uint16_t)blksz;
+    s_msc_info.cap_mb = (uint32_t)cap_mb;
+    s_msc_info.sec0_ret = rret;
+    s_msc_info.sig0 = s_sector0_buf[510];
+    s_msc_info.sig1 = s_sector0_buf[511];
+    s_msc_info.entry_count = 0;
+
     char path[8];
     snprintf(path, sizeof(path), "%d:", DISK_NUMBER_UDISK);
     if (s_udisk_fs == NULL) {
@@ -212,42 +263,43 @@ static void probe_msc_and_fatfs(void)
     }
     if (s_udisk_fs == NULL) {
         LOGE("malloc FATFS failed\r\n");
+        s_msc_info.fatfs_mount_ret = -1;
+        app_ui_update_msc(&s_msc_info);
         return;
     }
 
     FRESULT fr = f_mount(s_udisk_fs, path, 1);
     LOGI("f_mount(%s) => %d\r\n", path, (int)fr);
-    int files_found = 0;
+    s_msc_info.fatfs_mount_ret = (int)fr;
+    s_msc_info.fatfs_dir_ret = -1;
+
     if (fr == FR_OK) {
         DIR dir;
         FILINFO fno;
         FRESULT dfr = f_opendir(&dir, path);
         LOGI("f_opendir(%s) => %d\r\n", path, (int)dfr);
+        s_msc_info.fatfs_dir_ret = (int)dfr;
         if (dfr == FR_OK) {
-            while (files_found < 16) {
+            int files_found = 0;
+            while (files_found < MAX_MSC_ENTRIES) {
                 dfr = f_readdir(&dir, &fno);
                 if (dfr != FR_OK || fno.fname[0] == 0) {
                     break;
                 }
+                usb_msc_entry_t *e = &s_msc_info.entries[files_found];
+                snprintf(e->name, sizeof(e->name), "%s", fno.fname);
+                e->size = (uint32_t)fno.fsize;
+                e->is_dir = (fno.fattrib & AM_DIR) != 0;
                 LOGI("  [%s] %s (%lu B)\r\n",
-                     (fno.fattrib & AM_DIR) ? "DIR " : "FILE",
-                     fno.fname, (unsigned long)fno.fsize);
+                     e->is_dir ? "DIR " : "FILE",
+                     e->name, (unsigned long)e->size);
                 files_found++;
             }
+            s_msc_info.entry_count = (uint8_t)files_found;
             f_closedir(&dir);
         }
-        snprintf(s_ui_snap.msc_info, sizeof(s_ui_snap.msc_info),
-                 "MSC: %u MB | sec0=%s\nFatFs %s OK (%d+ entries)",
-                 (unsigned)cap_mb,
-                 (rret == 0 && s_sector0_buf[510] == 0x55 && s_sector0_buf[511] == 0xAA) ? "55AA" : "ERR",
-                 path, files_found);
-    } else {
-        snprintf(s_ui_snap.msc_info, sizeof(s_ui_snap.msc_info),
-                 "MSC: %u MB | sec0 ret=%d %02x%02x\nFatFs %s err=%d",
-                 (unsigned)cap_mb, rret, s_sector0_buf[510], s_sector0_buf[511],
-                 path, (int)fr);
     }
-    app_ui_update_snapshot(&s_ui_snap);
+    app_ui_update_msc(&s_msc_info);
 }
 
 static void usb_host_open(void)
@@ -257,10 +309,6 @@ static void usb_host_open(void)
         return;
     }
     bk_pm_module_vote_cpu_freq(PM_DEV_ID_USB_1, PM_CPU_FRQ_480M);
-    snprintf(s_ui_snap.state, sizeof(s_ui_snap.state), "Host Open - Waiting");
-    s_ui_snap.state_color = 0x2563EB;
-    app_ui_update_snapshot(&s_ui_snap);
-
     bk_err_t ret = bk_usb_open(USB_HOST_MODE);
     LOGI("bk_usb_open(USB_HOST_MODE) => %d\r\n", ret);
     if (ret == BK_OK) {
@@ -282,11 +330,17 @@ static void usb_host_close(void)
     bk_err_t ret = bk_usb_close();
     LOGI("bk_usb_close() => %d\r\n", ret);
     s_usb_opened = false;
+    usb_gamepad_on_unmount(NULL);
     s_dev_mounted = false;
     s_need_msc_probe = false;
-    snprintf(s_ui_snap.state, sizeof(s_ui_snap.state), "Host Closed");
-    s_ui_snap.state_color = 0x64748B;
-    app_ui_update_snapshot(&s_ui_snap);
+    s_probe_info.usb_open = false;
+    s_probe_info.connected = false;
+    s_probe_info.is_msc = false;
+    s_probe_info.is_gamepad = false;
+    app_ui_update_probe(&s_probe_info);
+    memset(&s_msc_info, 0, sizeof(s_msc_info));
+    app_ui_update_msc(&s_msc_info);
+    app_ui_request_page(APP_PAGE_PROBE);
 }
 
 void app_usb_request_action(int action)
@@ -301,11 +355,13 @@ static void usb_monitor_task(void *arg)
     uint8_t last_devctl = 0xFF;
     uint8_t last_power = 0xFF;
 
+    usb_gamepad_register_drivers();
     rtos_delay_milliseconds(500);
     LOGI("Opening USB Host mode automatically (VBAT_CTRL_GPIO=0x%02x)...\r\n",
          (unsigned)CONFIG_USB_VBAT_CONTROL_GPIO_ID);
     usb_host_open();
 
+    uint32_t last_mon_ms = 0;
     while (1) {
         if (s_pending_action == 1) {
             s_pending_action = 0;
@@ -324,19 +380,23 @@ static void usb_monitor_task(void *arg)
             probe_msc_and_fatfs();
         }
 
-        if (s_usb_opened) {
+        usb_gamepad_poll();
+
+        uint32_t now = rtos_get_time();
+        if (s_usb_opened && (now - last_mon_ms) >= 1000) {
+            last_mon_ms = now;
             uint8_t devctl = MUSB_REG_B(MUSB_OFF_DEVCTL);
             uint8_t power = MUSB_REG_B(MUSB_OFF_POWER);
-            if (devctl != last_devctl || power != last_power || tick < 10 || (tick % 10 == 0)) {
+            if (devctl != last_devctl || power != last_power || tick < 5 || (tick % 10 == 0)) {
                 char tag[24];
                 snprintf(tag, sizeof(tag), "mon#%u", (unsigned)tick);
                 dump_musb_regs(tag);
                 last_devctl = devctl;
                 last_power = power;
             }
+            tick++;
         }
-        tick++;
-        rtos_delay_milliseconds(1000);
+        rtos_delay_milliseconds(10);
     }
 }
 
@@ -407,10 +467,24 @@ static void app_cli_cmd(char *pcWriteBuffer, int xWriteBufferLen, int argc, char
         return;
     }
     if (argc >= 2 && strcmp(argv[1], "lsusb") == 0) {
-        char *args_t[] = {"lsusb", "-t"};
-        char *args_v[] = {"lsusb", "-v"};
-        lsusb(2, args_t);
-        lsusb(2, args_v);
+        usb_gamepad_dump_tree();
+        snprintf(pcWriteBuffer, xWriteBufferLen, "%s", CLI_CMD_RSP_SUCCEED);
+        return;
+    }
+    if (argc >= 2 && strcmp(argv[1], "page") == 0 && argc >= 3) {
+        if (strcmp(argv[2], "probe") == 0) app_ui_request_page(APP_PAGE_PROBE);
+        else if (strcmp(argv[2], "msc") == 0) app_ui_request_page(APP_PAGE_MSC);
+        else if (strcmp(argv[2], "gp") == 0 || strcmp(argv[2], "gamepad") == 0) app_ui_request_page(APP_PAGE_GAMEPAD);
+        snprintf(pcWriteBuffer, xWriteBufferLen, "%s", CLI_CMD_RSP_SUCCEED);
+        return;
+    }
+    if (argc >= 2 && strcmp(argv[1], "reset") == 0) {
+        usb_gamepad_reset_tested();
+        snprintf(pcWriteBuffer, xWriteBufferLen, "%s", CLI_CMD_RSP_SUCCEED);
+        return;
+    }
+    if (argc >= 2 && strcmp(argv[1], "rumble") == 0) {
+        usb_gamepad_request_rumble(180, 180, 250);
         snprintf(pcWriteBuffer, xWriteBufferLen, "%s", CLI_CMD_RSP_SUCCEED);
         return;
     }
@@ -433,12 +507,12 @@ static void app_cli_cmd(char *pcWriteBuffer, int xWriteBufferLen, int argc, char
          (unsigned int)rtos_get_psram_free_heap_size());
     dump_musb_regs("cli");
     snprintf(pcWriteBuffer, xWriteBufferLen,
-             "Usage: app [status|open|close|reopen|lsusb|msc|bl <0-100>]\r\n%s",
+             "Usage: app [status|open|close|reopen|lsusb|msc|page <probe|msc|gp>|reset|rumble|bl <0-100>]\r\n%s",
              CLI_CMD_RSP_SUCCEED);
 }
 
 static const struct cli_command s_app_cli_commands[] = {
-    {"app", "usb host test: app [status|open|close|reopen|lsusb|msc|bl <0-100>]", app_cli_cmd},
+    {"app", "usb host test: app [status|open|close|reopen|lsusb|msc|page|reset|rumble|bl]", app_cli_cmd},
 };
 
 int main(void)
